@@ -11,11 +11,11 @@
 //! of two dividing its distance; an access that states none leaves its members' unstated (each
 //! member's ABI alignment, which its offset in the layout honours).
 //!
-//! What is split: a non-volatile, non-atomic access in `device`, `constant` or `threadgroup`
-//! memory of an array or struct that holds no pointer, with at least one and at most
-//! [`MAX_MEMBERS`] members, nested at most [`MAX_DEPTH`] deep. The rest stays whole: `thread`
-//! memory's allocations the memory planner takes whole, a pointer member (a handle or a resource)
-//! is lowering's to follow, and lowering holds no larger aggregate, so it refuses the access.
+//! What is split: a non-volatile, non-atomic access in `device`, `constant`, `threadgroup` or
+//! `thread` memory of an array or struct that holds no pointer, with at least one and at most
+//! [`MAX_MEMBERS`] members, nested at most [`MAX_DEPTH`] deep. The rest stays whole: a pointer
+//! member (a handle or a resource) is lowering's to follow, and lowering holds no larger
+//! aggregate, so it refuses the access.
 
 use crate::budget::Meter;
 use crate::error::Error;
@@ -210,7 +210,10 @@ fn split_of(
     let split = matches!(
         tl.0.get(ptr_ty),
         Some(Type::Ptr {
-            space: AddrSpace::Device | AddrSpace::Constant | AddrSpace::Threadgroup,
+            space: AddrSpace::Device
+                | AddrSpace::Constant
+                | AddrSpace::Threadgroup
+                | AddrSpace::Thread,
         })
     );
     if !split {
