@@ -514,7 +514,10 @@ impl<'m> Cx<'m, '_> {
         }
         let attribute = matches!(
             (role, cx),
-            (Key::VertexInput | Key::StageIn, Context::Input)
+            (
+                Key::VertexInput | Key::StageIn | Key::PatchInput,
+                Context::Input
+            )
         );
         self.attrs(&mut ops, &mut node.attrs, attribute)?;
         ops.finish()?;
@@ -975,7 +978,7 @@ impl<'m> Cx<'m, '_> {
                 _ => None,
             };
             let mut a = Attrs::default();
-            self.attrs(&mut ops, &mut a, false)?;
+            self.attrs(&mut ops, &mut a, true)?;
             a.allow(self.meter, &n.site, &[&[Key::LocationIndex]])?;
             fields.push(ControlPointField {
                 location: a.location(&n.site)?,
