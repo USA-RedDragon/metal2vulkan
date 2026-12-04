@@ -416,6 +416,34 @@ fn declare_heap(
         );
     }
     let texel = h.texel.unwrap_or(TexelClass::Float);
+    // A group a texture atomic updates is the `R32ui` / `R32i` class of its shape: Metal's atomics
+    // need an `R32Uint` or `R32Sint` texture, whose storage view is that format, and a Vulkan image
+    // atomic needs the declared format (VUID-StandaloneSpirv-OpImageTexelPointer-04658). It is an
+    // element of the same set-1 storage array as the formatless class. Known limit: a group that
+    // reads or writes as well as updating atomically asks for the formatless class's read and
+    // write features above too, which its declared format does not need.
+    let atomic = match (storage && h.uses.atomic, texel) {
+        (false, _) => None,
+        (true, TexelClass::Uint) => Some((crate::spv::ImageFormat::R32ui, vk::Format::R32_UINT)),
+        (true, TexelClass::Sint) => Some((crate::spv::ImageFormat::R32i, vk::Format::R32_SINT)),
+        (true, _) => return Err(refuse()),
+    };
+    if let Some((_, vk_format)) = atomic {
+        let usage = match buffer {
+            true => FormatUsage::StorageTexelBufferAtomic,
+            false => FormatUsage::StorageImageAtomic,
+        };
+        if !cx.profile.supports_format(vk_format, usage) {
+            return Err(Unsupported::needs(
+                Feature::Format,
+                Capability::Format {
+                    format: vk_format,
+                    usage,
+                },
+            )
+            .into());
+        }
+    }
     let class = ImageHandleClass {
         dim: sym,
         arrayed: shape.array,
@@ -423,10 +451,10 @@ fn declare_heap(
         sampled_type: texel.sampled_type(),
         depth_compare: compare,
         access: h.access,
-        format: if storage {
-            StorageFormatClass::Unknown
-        } else {
-            StorageFormatClass::NotStorage
+        format: match (storage, atomic) {
+            (false, _) => StorageFormatClass::NotStorage,
+            (true, None) => StorageFormatClass::Unknown,
+            (true, Some((_, vk_format))) => StorageFormatClass::Format(vk_format),
         },
     };
     // Where the formats' own bits grant the read, the class's neutral, which a null handle and
@@ -467,7 +495,7 @@ fn declare_heap(
         } else {
             ImageUsage::Sampled
         },
-        format: crate::spv::ImageFormat::Unknown,
+        format: atomic.map_or(crate::spv::ImageFormat::Unknown, |(f, _)| f),
         texel,
         cube_as_array: false,
         class: StorageImageClass::Identity,
@@ -1138,7 +1166,7 @@ pub fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
     // parts): the slot reads whatever texture its resource ID names through the plain form.
     let mut heap = Vec::new();
     for (group, h) in &cx.families.texture.heap {
-        let used = h.uses.read || h.uses.write || h.uses.query || h.uses.sample;
+        let used = h.uses.read || h.uses.write || h.uses.query || h.uses.sample || h.uses.atomic;
         let Some(shape) = h.shape.filter(|_| used) else {
             continue;
         };

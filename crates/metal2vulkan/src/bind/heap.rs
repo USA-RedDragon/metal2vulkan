@@ -84,7 +84,9 @@ fn dims(t: TextureType) -> (ImageDim, bool, bool) {
     }
 }
 
-/// How a texture of view facts `shape` fits the heap array of `class` (the module docs).
+/// How a texture of view facts `shape` fits the heap array of `class` (the module docs). A class's
+/// storage format (`class.format`, `R32ui` / `R32i` for a texture atomic's) is not read here: the
+/// binder views each member in its own format, which Metal requires to be that one for an atomic.
 pub(crate) fn fit(shape: &TextureShape, class: &ImageHandleClass) -> Fit {
     let (texture_type, pixel_format, sample_count, usage) = match *shape {
         TextureShape::Texture {

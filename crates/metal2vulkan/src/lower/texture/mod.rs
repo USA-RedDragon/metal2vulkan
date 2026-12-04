@@ -110,7 +110,9 @@
 //! function observes it). `get_num_mip_levels` of a storage texture is the pushed count, 0 for a
 //! neutral; of a 1D texture or 1D texture array, sampled or storage, always 0 (Metal has no
 //! mipmapped 1D textures). Heap storage images take only the constant 0, and a texture atomic on a
-//! slot with level views is not implemented.
+//! slot with level views is not implemented. A heap texture atomic is an `R32ui` / `R32i` class of
+//! the group's shape; a group that also reads or writes asks for the formatless class's read and
+//! write features too, which its format does not need (a known limit).
 //!
 //! Under the identity domains the level views are no array of the slot's own: they are a run of
 //! the set-1 storage array, each element a single-level view of the bound texture's level, in
