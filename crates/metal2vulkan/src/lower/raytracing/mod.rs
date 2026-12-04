@@ -139,6 +139,9 @@ pub struct RayTracingPlan {
     intersects: bool,
     /// The stores of a primitive-data pointer whose bytes nothing reads ([`plan_unread_stores`]).
     pub unread: BTreeSet<InstId>,
+    /// Some intersect call reads a table loaded from memory at its address ([`TableRef::Address`]):
+    /// a null address reads the zero range, so the plan keeps `PushField::ZeroAddress`.
+    pub addressed_tables: bool,
 }
 
 /// The strategies of the family's instructions.
@@ -171,9 +174,8 @@ pub struct IntersectPlan {
     pub tags: IntersectTags,
     /// The lowered record: the result's fields, in order, without the primitive-data pointer.
     pub record: DemoteTy,
-    /// The Metal buffer slot of the intersection function table it reads, or `None` for the
-    /// null table.
-    pub table: Option<u32>,
+    /// The intersection function table it reads, or `None` for the null table.
+    pub table: Option<TableRef>,
     /// A multi-level intersector's instance-id stores, `None` for any other.
     pub levels: Option<Box<LevelIds>>,
 }
@@ -185,6 +187,17 @@ pub enum StructureRef {
     Slot(u32),
     /// A structure loaded from memory: its device address (`docs/RESOURCE-ID.md`), the `uvec2`
     /// value of the load (`access::handle::STRUCTURE_ADDRESS`), converted to the structure.
+    Address(ValueId),
+}
+
+/// Where an intersect call's intersection function table comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableRef {
+    /// The entry argument at this Metal buffer slot: its words through the slot.
+    Slot(u32),
+    /// A table loaded from memory: the device address of its words (`access::handle::table_id`,
+    /// `docs/RESOURCE-ID.md`), read in `pipeline::table`'s layout through
+    /// `PhysicalStorageBuffer64`.
     Address(ValueId),
 }
 
@@ -1278,7 +1291,19 @@ fn intersect(
         Some(Value::Inst(d)) if cx.body.insts.get(d).is_some_and(is_null_table) => None,
         Some(v) => match cx.param(v).map(|b| &b.role) {
             Some(ParamRole::IntersectionTable(a)) if !cx.entry.intersection_candidates => {
-                Some(table_of(a)?)
+                Some(TableRef::Slot(table_of(a)?))
+            }
+            None if crate::lower::access::handle::table_id(cx, v)
+                && !cx.entry.intersection_candidates =>
+            {
+                address_features(cx)?;
+                // A null address reads the zero range's words (`PushField::ZeroAddress`).
+                cx.families.raytracing.addressed_tables = true;
+                let address = cx
+                    .values
+                    .id(v)
+                    .ok_or_else(|| invariant("a table address out of the value range"))?;
+                Some(TableRef::Address(address))
             }
             _ => {
                 return Err(refuse(

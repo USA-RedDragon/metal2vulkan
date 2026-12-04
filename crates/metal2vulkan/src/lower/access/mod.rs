@@ -1060,7 +1060,10 @@ fn place_zero_address(
         .any(|(plan, l)| matches!(l, Some(SlotLowering::Psb { .. })) && checked_read(&plan.slot));
     let pulled =
         (own.iter()).any(|(s, l)| matches!(l, SlotLowering::Psb { .. }) && checked_read(s));
-    match shared || pulled || cx.families.barrier.fence_word {
+    // An intersection function table loaded from memory reads its words at the zero range where
+    // its address is null (`lower::raytracing`'s `TableRef::Address`).
+    let tables = cx.families.raytracing.addressed_tables;
+    match shared || pulled || cx.families.barrier.fence_word || tables {
         true => cx.push.insert(PushField::ZeroAddress),
         false => cx.push.remove(&PushField::ZeroAddress),
     };
@@ -2190,7 +2193,8 @@ fn note_ordered(cx: &mut SelectCx<'_>, s: &AccessStrategy) {
         AccessStrategy::Handle(
             handle::HandleStrategy::Lookup(a)
             | handle::HandleStrategy::SamplerLookup(a)
-            | handle::HandleStrategy::StructureLookup(a),
+            | handle::HandleStrategy::StructureLookup(a)
+            | handle::HandleStrategy::TableLookup(a),
         ) => a.static_access().into_iter().collect(),
         AccessStrategy::Memory(m) => {
             let mut v = Vec::new();
@@ -2270,6 +2274,9 @@ fn volatile_form(s: AccessStrategy) -> Result<AccessStrategy, Error> {
             AccessStrategy::Handle(handle::HandleStrategy::StructureLookup(Box::new(
                 a.volatile(),
             )))
+        }
+        AccessStrategy::Handle(handle::HandleStrategy::TableLookup(a)) => {
+            AccessStrategy::Handle(handle::HandleStrategy::TableLookup(Box::new(a.volatile())))
         }
         _ => return Err(refuse(AccessCause::Volatile)),
     })

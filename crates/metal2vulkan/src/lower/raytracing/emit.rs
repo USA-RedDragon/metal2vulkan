@@ -69,9 +69,13 @@ use crate::air::canon::function_table::{FIRST_ENTRY_WORD, PRESENT_WORD, SIZE_WOR
 use crate::air::intrinsics::{AirIntrinsic, Instancing, Intersect, IntersectRole, ResultField};
 use crate::air::ir::{InstId, InstKind, Value};
 use crate::lower::access::local;
+use crate::lower::access::psb::{k64, PsbMem};
 use crate::lower::arith;
 use crate::lower::emit::EmitCx;
-use crate::lower::raytracing::{structure, table, IntersectPlan, RayTracingStrategy, StructureRef};
+use crate::lower::raytracing::{
+    structure, table, IntersectPlan, RayTracingStrategy, StructureRef, TableRef,
+};
+use crate::memory::leaf::WordMem;
 use crate::memory::views::{self, View};
 use crate::pipeline::sym::PushField;
 use crate::pipeline::table::FunctionHandle;
@@ -340,7 +344,19 @@ fn intersect(
         }
     };
     let table = match p.table {
-        Some(slot) => Some(table(cx, fb, slot)?),
+        Some(TableRef::Slot(slot)) => Some(TableSource::Slot(table(cx, fb, slot)?)),
+        // The table's words at its address, or at the zero range where it is null: a null table
+        // reads as unbound, and no load takes the null address (`access::function_table`'s
+        // addressed read found lavapipe faulting there behind a branch).
+        Some(TableRef::Address(v)) => {
+            let id = cx.operand(fb, v)?;
+            let address = address_u64(fb, id)?;
+            let zero = cx.push_field(fb, PushField::ZeroAddress)?;
+            let zero = address_u64(fb, zero)?;
+            let null = k64(fb, 0)?;
+            let live = fb.binary(BinOp::INotEqual, address, null)?;
+            Some(TableSource::Address(fb.select(live, address, zero)?))
+        }
         None => None,
     };
     let (flags, cull_all, ccw) = flags(fb, &settings)?;
@@ -457,20 +473,33 @@ fn contained_word(
     fb.select(inb, w, zero)
 }
 
-/// Whether the intersection function table (`view`, its words starting at word `base`) accepts
-/// the query's candidate triangle: [`entry_accepts`] at the candidate instance's
-/// shader-binding-table record offset.
+/// Where an intersect call reads its table's words.
+#[derive(Clone, Copy)]
+enum TableSource {
+    /// An entry argument's words (`view`, starting at word `base`).
+    Slot((View, SValue)),
+    /// A table loaded from memory: the `u64` device address of its words (the zero range's for a
+    /// null address).
+    Address(SValue),
+}
+
+/// Whether the intersection function table accepts the query's candidate triangle:
+/// [`entry_accepts`] (or [`id_entry_accepts`]) at the candidate instance's shader-binding-table
+/// record offset.
 fn table_accepts(
     fb: &mut FunctionBuilder<'_>,
     query: SValue,
-    table: (View, SValue),
+    table: TableSource,
 ) -> BResult<SValue> {
     let index = fb.ray_query_get(
         query,
         RayQueryValue::InstanceShaderBindingTableRecordOffset,
         false,
     )?;
-    entry_accepts(fb, table, index)
+    match table {
+        TableSource::Slot(t) => entry_accepts(fb, t, index),
+        TableSource::Address(address) => address_entry_accepts(fb, address, index),
+    }
 }
 
 /// Whether the table (`view`, its words starting at word `base`, laid out as `pipeline::table`
@@ -504,6 +533,49 @@ fn entry_accepts(
     fb.binary(BinOp::LogicalOr, unbound, opaque)
 }
 
+/// [`entry_accepts`] of a table loaded from memory, whose words lie at `address` (the zero range's
+/// for a null address, whose words are all 0: an unbound table, so a candidate is committed). The
+/// entry word is read only below the table's size word, and the entry's index is otherwise 0, a
+/// header word, so no read passes the table's words.
+fn address_entry_accepts(
+    fb: &mut FunctionBuilder<'_>,
+    address: SValue,
+    index: SValue,
+) -> BResult<SValue> {
+    let mut words = PsbMem::at(address).read_only(true);
+    let at_present = u32c(fb, PRESENT_WORD)?;
+    let present = words.read(fb, at_present)?;
+    let at_size = u32c(fb, SIZE_WORD)?;
+    let size = words.read(fb, at_size)?;
+    let in_table = fb.binary(BinOp::ULessThan, index, size)?;
+    let first = u32c(fb, FIRST_ENTRY_WORD)?;
+    let at_entry = fb.binary(BinOp::IAdd, first, index)?;
+    let header = u32c(fb, PRESENT_WORD)?;
+    let at_entry = fb.select(in_table, at_entry, header)?;
+    let entry = words.read(fb, at_entry)?;
+    let null = u32c(fb, FunctionHandle::NULL_WORD)?;
+    let entry = fb.select(in_table, entry, null)?;
+    let unbound = is(fb, present, FunctionHandle::NULL_WORD)?;
+    let opaque = is(fb, entry, FunctionHandle::RESERVED_WORD)?;
+    fb.binary(BinOp::LogicalOr, unbound, opaque)
+}
+
+/// The `u64` of a device address held as a `uvec2`, low word first (or already a `u64`).
+fn address_u64(fb: &mut FunctionBuilder<'_>, v: SValue) -> BResult<SValue> {
+    let ty = fb.value_ty(v)?;
+    if matches!(
+        fb.module().types().get(ty)?,
+        crate::spirv::ir::Type::Int { width: 64, .. }
+    ) {
+        return Ok(v);
+    }
+    let u64_ty = fb.module().ty(crate::spirv::ir::Type::Int {
+        width: 64,
+        signed: false,
+    })?;
+    fb.convert(crate::spirv::ir::ConvOp::Bitcast, v, u64_ty)
+}
+
 /// Word `base + word`.
 fn word_after(fb: &mut FunctionBuilder<'_>, base: SValue, word: u32) -> BResult<SValue> {
     let word = u32c(fb, word)?;
@@ -515,7 +587,7 @@ fn word_after(fb: &mut FunctionBuilder<'_>, base: SValue, word: u32) -> BResult<
 fn traverse(
     fb: &mut FunctionBuilder<'_>,
     query: SValue,
-    table: Option<(View, SValue)>,
+    table: Option<TableSource>,
 ) -> BResult<()> {
     fb.loop_(
         &mut (),

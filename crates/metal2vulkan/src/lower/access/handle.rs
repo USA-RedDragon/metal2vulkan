@@ -173,6 +173,13 @@ pub(crate) fn structure_address(cx: &SelectCx<'_>, v: Value) -> bool {
     handles::heap_handle(cx.memory, v) == Some(HandleClass::AccelerationStructure)
 }
 
+/// Whether handle value `v` is an intersection function table loaded from memory, held as the
+/// device address of its words, a `uvec2` low word first ([`STRUCTURE_ADDRESS`]'s type), at which
+/// the intersect call reads them (`docs/RESOURCE-ID.md`).
+pub(crate) fn table_id(cx: &SelectCx<'_>, v: Value) -> bool {
+    handles::heap_handle(cx.memory, v) == Some(HandleClass::IntersectionTable)
+}
+
 /// Whether handle value `v` is an argument buffer's sampler, held as its resource ID
 /// ([`IDENTITY_SAMPLER_ID`]).
 fn identity_sampler(cx: &SelectCx<'_>, v: Value) -> bool {
@@ -234,6 +241,9 @@ pub enum HandleStrategy {
     /// An acceleration structure loaded from memory: the 8-byte device address the access reads,
     /// kept as it is ([`STRUCTURE_ADDRESS`]).
     StructureLookup(Box<IdLoad>),
+    /// An intersection function table loaded from memory: the 8-byte device address of its words
+    /// the access reads, kept as it is ([`table_id`]).
+    TableLookup(Box<IdLoad>),
 }
 
 /// Where a heap handle's resource id is read.
@@ -306,6 +316,7 @@ impl HandleStrategy {
             HandleStrategy::StructureLookup(a) => {
                 a.reach(slots).qualify("access.handle.structure_lookup")
             }
+            HandleStrategy::TableLookup(a) => a.reach(slots).qualify("access.handle.table_lookup"),
         }
     }
 
@@ -322,7 +333,8 @@ impl HandleStrategy {
             // The id's load, its two words, and their handle's arithmetic.
             HandleStrategy::Lookup(a)
             | HandleStrategy::SamplerLookup(a)
-            | HandleStrategy::StructureLookup(a) => LOOKUP_CALL_WORDS.saturating_add(a.words()),
+            | HandleStrategy::StructureLookup(a)
+            | HandleStrategy::TableLookup(a) => LOOKUP_CALL_WORDS.saturating_add(a.words()),
         }
     }
 }
@@ -343,6 +355,10 @@ fn handle_class(cx: &SelectCx<'_>, v: Value) -> Option<HandleClass> {
             class: HandleClass::AccelerationStructure,
             ..
         } if structure_address(cx, v) => Some(HandleClass::AccelerationStructure),
+        Repr::Handle {
+            class: HandleClass::IntersectionTable,
+            ..
+        } if table_id(cx, v) => Some(HandleClass::IntersectionTable),
         _ => None,
     }
 }
@@ -456,7 +472,7 @@ pub fn lowered_pointer(cx: &SelectCx<'_>, v: Value) -> Result<Option<DemoteTy>, 
     if identity_sampler(cx, v) {
         return Ok(Some(IDENTITY_SAMPLER_ID));
     }
-    if structure_address(cx, v) {
+    if structure_address(cx, v) || table_id(cx, v) {
         return Ok(Some(STRUCTURE_ADDRESS));
     }
     Ok(Some(DemoteTy::HandleIndex))
@@ -929,9 +945,13 @@ pub fn select(
     let result = handle_class(cx, here);
     let array = array_class(cx, here);
     let joined = joined_word(&cx.families.access, here);
-    // An acceleration structure loaded from memory: its device address, read as two words.
-    // Nothing else is lowered for one (a merge or copy of it is refused, as before).
-    if result == Some(HandleClass::AccelerationStructure) {
+    // An acceleration structure or an intersection function table loaded from memory: its device
+    // address, read as two words. Nothing else is lowered for one (a merge
+    // or copy of it is refused, as before).
+    if let Some(class @ (HandleClass::AccelerationStructure | HandleClass::IntersectionTable)) =
+        result
+    {
+        let structure = class == HandleClass::AccelerationStructure;
         return match &inst.kind {
             InstKind::Load {
                 ptr,
@@ -939,14 +959,15 @@ pub fn select(
                 volatile: false,
                 atomic: None,
                 ..
-            } => Ok(Some(HandleStrategy::StructureLookup(Box::new(lookup(
-                cx,
-                *ptr,
-                *align,
-                Table::Structures,
-                m,
-            )?)))),
-            _ => Err(Unsupported::not_implemented(Feature::RayTracing).into()),
+            } => {
+                let load = Box::new(lookup(cx, *ptr, *align, Table::Raw, m)?);
+                Ok(Some(match structure {
+                    true => HandleStrategy::StructureLookup(load),
+                    false => HandleStrategy::TableLookup(load),
+                }))
+            }
+            _ if structure => Err(Unsupported::not_implemented(Feature::RayTracing).into()),
+            _ => Err(Unsupported::not_implemented(Feature::IntersectionFunctionTable).into()),
         };
     }
     Ok(Some(match &inst.kind {
@@ -1138,9 +1159,10 @@ enum Table {
     Handles,
     /// The sampler table: a sampler's.
     Samplers,
-    /// An acceleration structure's device address, read wherever the program keeps it: no
-    /// argument-buffer member is required of the pointer, as the address is no table's index.
-    Structures,
+    /// An acceleration structure's or an intersection function table's device address, read
+    /// wherever the program keeps it and kept as it is: no argument-buffer member is required of
+    /// the pointer.
+    Raw,
 }
 
 /// The resource-id load of a heap texture or sampler handle through buffer pointer `ptr` (the
@@ -1161,7 +1183,7 @@ fn lookup(
             handles::member_access(cx.entry, cx.memory, cx.body, ptr, bytes).map(|_| ())?
         }
         Table::Samplers => handles::sampler_member(cx.entry, cx.memory, cx.body, ptr, bytes)?,
-        Table::Structures => {}
+        Table::Raw => {}
     }
     let leaf = Leaf {
         form: Form {
@@ -1259,7 +1281,8 @@ pub fn emit(
         }
         HandleStrategy::Lookup(a)
         | HandleStrategy::SamplerLookup(a)
-        | HandleStrategy::StructureLookup(a) => {
+        | HandleStrategy::StructureLookup(a)
+        | HandleStrategy::TableLookup(a) => {
             let id = match a.as_ref() {
                 IdLoad::Static(a) => {
                     let p = cx.operand(fb, a.ptr)?;
@@ -1274,7 +1297,7 @@ pub fn emit(
             return match s {
                 HandleStrategy::SamplerLookup(_) => emit_identity_sampler(cx, fb, vid, id),
                 // The device address as the program wrote it.
-                HandleStrategy::StructureLookup(_) => {
+                HandleStrategy::StructureLookup(_) | HandleStrategy::TableLookup(_) => {
                     cx.define(vid, id);
                     Ok(())
                 }

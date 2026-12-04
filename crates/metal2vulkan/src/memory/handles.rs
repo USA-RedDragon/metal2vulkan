@@ -462,11 +462,15 @@ pub fn domain(
 }
 
 /// Whether a handle of `class` may be loaded from memory: a texture or sampler (its resource
-/// ID), or an acceleration structure (its device address, `docs/RESOURCE-ID.md`).
+/// ID), or an acceleration structure or intersection function table (its device address,
+/// `docs/RESOURCE-ID.md`).
 fn heap_class(class: HandleClass) -> bool {
     matches!(
         class,
-        HandleClass::Texture | HandleClass::Sampler | HandleClass::AccelerationStructure
+        HandleClass::Texture
+            | HandleClass::Sampler
+            | HandleClass::AccelerationStructure
+            | HandleClass::IntersectionTable
     )
 }
 

@@ -17,7 +17,9 @@
 //!
 //! A structure loaded from memory is its device address (`docs/RESOURCE-ID.md`): the load reads
 //! its 8 bytes as two words, and the intersect call converts them
-//! (`OpConvertUToAccelerationStructureKHR`).
+//! (`OpConvertUToAccelerationStructureKHR`). An intersection function table loaded from memory is
+//! the device address of its words too: the intersect call reads them there through
+//! `PhysicalStorageBuffer64`, and at the zero range where the address is null (an unbound table).
 
 use crate::device::requirements::VkFeature;
 use crate::device::DeviceProfile;
@@ -1057,6 +1059,49 @@ fn a_structure_loaded_from_memory_is_its_device_address() {
         // `OpConvertUToAccelerationStructureKHR` (4447): one word count and opcode word.
         let convert = words.iter().any(|w| w & 0xffff == 4447);
         assert!(convert, "{stem}: no OpConvertUToAccelerationStructureKHR");
+    }
+    assert!(traced > 0, "no committed profile traces rays");
+}
+
+/// [`loaded_structure_kernel`] with its intersection function table loaded from memory too:
+/// parameter 1, a device buffer the kernel already reads its settings from, holds the table's
+/// device address at byte 64 (past the seven setting words).
+fn loaded_table_kernel() -> String {
+    loaded_structure_kernel()
+        .replace(
+            "%t = call ptr addrspace(1) @air.get_null_intersection_function_table()",
+            "%tp = getelementptr i8, ptr addrspace(1) %1, i64 64\n  %t = load ptr \
+             addrspace(1), ptr addrspace(1) %tp, align 8",
+        )
+        .replace(
+            "declare ptr addrspace(1) @air.get_null_intersection_function_table()\n",
+            "",
+        )
+}
+
+/// An intersection function table loaded from memory translates on every profile that traces
+/// rays, with no descriptor of its own: the call reads its words at its device address
+/// (`PhysicalStorageBuffer64`), the zero range's where it is null, and `spirv-val` accepts the
+/// module.
+#[test]
+fn a_table_loaded_from_memory_is_read_at_its_device_address() {
+    let text = loaded_table_kernel();
+    assert!(text.contains("%t = load ptr"), "{text}");
+    assert!(
+        !text.contains("get_null_intersection_function_table"),
+        "{text}"
+    );
+    let Some(bc) = assemble("loaded-table", &text) else {
+        return;
+    };
+    let mut traced = 0;
+    for (stem, p) in committed_profiles().expect("committed profiles") {
+        if !traces(&p) {
+            continue;
+        }
+        traced += 1;
+        let a = compile(&bc, "k", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
+        link_and_validate(&a, &p).unwrap_or_else(|e| panic!("{stem}: L3: {e}"));
     }
     assert!(traced > 0, "no committed profile traces rays");
 }
