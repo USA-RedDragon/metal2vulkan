@@ -221,6 +221,29 @@ fn a_render_pipeline_writes_a_module_per_stage_from_its_vertex_descriptor() {
 }
 
 #[test]
+fn a_fragment_function_alone_writes_its_module() {
+    let Some(llvm_as) = llvm_as() else {
+        eprintln!("SKIPPED: llvm-as not on PATH and METAL2VULKAN_LLVM_AS unset");
+        return;
+    };
+    let scratch = Scratch::new();
+    let input = repo().join("../metal2vulkan-validation/fixtures/public/fragment_varying_color.ll");
+    let output = scratch.join("fragment.spv");
+    let profile = profile("moltenvk-m3");
+    let args = [
+        input.as_os_str(),
+        output.as_os_str(),
+        os("--profile"),
+        profile.as_os_str(),
+    ];
+    let result = cli(&scratch, &args, &[("METAL2VULKAN_LLVM_AS", &llvm_as)]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains("fragment.frag.spv"));
+    let module = std::fs::read(scratch.join("fragment.frag.spv")).unwrap();
+    assert_eq!(module.get(..4), Some(&0x0723_0203u32.to_le_bytes()[..]));
+}
+
+#[test]
 fn a_refusal_is_a_fallback_with_a_repro_bundle_and_no_output() {
     let scratch = Scratch::new();
     let input = fixture("ob3_stage_input.air");

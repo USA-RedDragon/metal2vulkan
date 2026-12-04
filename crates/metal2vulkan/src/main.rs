@@ -26,10 +26,11 @@ use metal2vulkan::library::{
 use metal2vulkan::metal::{DataType, PixelFormat};
 use metal2vulkan::pipeline::{
     ColorAttachmentDescriptor, ComputePipeline, ComputePipelineDescriptor,
-    ComputePipelineMetalInfo, FunctionDescriptor, GraphicsState, PipelineInterface, PipelineLayout,
-    PrecisionNote, Reconvergence, RenderPipeline, RenderPipelineDescriptor, RuntimeDependency,
-    SpecializationLayout, StageEntries, StageInputDescriptor, StageModule, StageSource,
-    TessellationDescriptor, TileRenderPipelineDescriptor, VertexDescriptor, VertexInputState,
+    ComputePipelineMetalInfo, FunctionDescriptor, GraphicsState, LoweringInputs, PipelineInterface,
+    PipelineLayout, PrecisionNote, Reconvergence, RenderPipeline, RenderPipelineDescriptor,
+    RuntimeDependency, SpecializationLayout, StageEntries, StageInputDescriptor, StageModule,
+    StageSource, StandaloneModule, TessellationDescriptor, TileRenderPipelineDescriptor,
+    VertexDescriptor, VertexInputState,
 };
 use metal2vulkan::repro::{shell_join, ReproBundle, ReproDevice};
 use metal2vulkan::{vk, Budget};
@@ -46,6 +47,10 @@ inserting the stage before the extension (out.vert.spv, out.frag.spv; a post-tes
 function adds out.tesc.spv and out.tese.spv, and needs tessellationShader). Without out.spv the
 output is <input-without-extension>.vk.spv. A .ll input is assembled with llvm-as (LLVM 21 or
 newer).
+
+A library whose only function is a fragment function (Apple's converter writes one stage to a
+library), or a fragment function named with --function, compiles alone: its module is written as
+out.frag.spv, linked on its own, its interface the function's own inputs.
 
 options:
   --profile FILE           Khronos profiles JSON for the target device (this or --device is
@@ -142,13 +147,43 @@ struct Args {
 enum Compiled {
     Compute(Box<ComputePipeline>),
     Render(Box<RenderPipeline>),
+    Fragment(Box<StandaloneFragment>),
+}
+
+/// A fragment function compiled and linked alone: the converter emits one stage to a library, so
+/// the function has no vertex partner to take its interface from; its inputs state it.
+struct StandaloneFragment {
+    entry_point: String,
+    module: StandaloneModule,
+}
+
+/// One written module: the stage it is, and the facts of its pipeline where it has one.
+struct Output<'a> {
+    stage: vk::ShaderStage,
+    bytes: Vec<u8>,
+    module: Option<&'a StageModule>,
 }
 
 impl Compiled {
-    fn stages(&self) -> Vec<&StageModule> {
+    fn outputs<'a>(&'a self) -> Vec<Output<'a>> {
+        let of = |m: &'a StageModule| Output {
+            stage: m.stage,
+            bytes: m.spirv_bytes(),
+            module: Some(m),
+        };
         match self {
-            Compiled::Compute(p) => vec![&p.stage],
-            Compiled::Render(p) => p.stages.iter().collect(),
+            Compiled::Compute(p) => vec![of(&p.stage)],
+            Compiled::Render(p) => p.stages.iter().map(of).collect(),
+            Compiled::Fragment(f) => vec![Output {
+                stage: vk::ShaderStage::FRAGMENT,
+                bytes: f
+                    .module
+                    .words
+                    .iter()
+                    .flat_map(|w| w.to_le_bytes())
+                    .collect(),
+                module: None,
+            }],
         }
     }
 }
@@ -262,12 +297,14 @@ fn run(
         Library::parse(bitcode).map_err(|e| Failure::detailed("input not read", e.to_string()))?;
     let compiled = compile(args, &device, &library)?;
 
-    let stages = compiled.stages();
+    let stages = compiled.outputs();
     let paths: Vec<String> = stages
         .iter()
         .map(|stage| match &compiled {
             Compiled::Compute(_) => output.to_string(),
-            Compiled::Render(_) => stage_output_path(output, stage_suffix(stage.stage)),
+            Compiled::Render(_) | Compiled::Fragment(_) => {
+                stage_output_path(output, stage_suffix(stage.stage))
+            }
         })
         .collect();
     // Every module is checked before any is written: a failure leaves no output. The library
@@ -278,7 +315,7 @@ fn run(
         let mut found = true;
         for (stage, path) in stages.iter().zip(&paths) {
             for env_name in &plan.target_envs {
-                match spirv_val(&stage.spirv_bytes(), env_name, &plan.relaxations) {
+                match spirv_val(&stage.bytes, env_name, &plan.relaxations) {
                     Ok(true) => {}
                     Ok(false) => found = false,
                     Err(detail) => {
@@ -299,7 +336,7 @@ fn run(
         String::new()
     };
     for (stage, path) in stages.iter().zip(&paths) {
-        fs::write(path, stage.spirv_bytes())
+        fs::write(path, &stage.bytes)
             .map_err(|e| Failure::detailed("write failed", format!("cannot write {path}: {e}")))?;
     }
     if let Some(meta) = &args.emit_meta {
@@ -422,11 +459,38 @@ fn compile(args: &Args, device: &Device, library: &Library) -> Result<Compiled, 
                 .map(|p| Compiled::Render(Box::new(p)))
                 .map_err(refusal)
         }
-        FunctionStage::Fragment => Err(Failure::new(format!(
-            "{} is a fragment function, which compiles in a render pipeline: name its vertex \
-             function with --function and this one with --fragment",
-            function.info().name
-        ))),
+        FunctionStage::Fragment => {
+            if args.fragment.is_some() {
+                return Err(Failure::new(format!(
+                    "{} is a fragment function: --function names the vertex function, and \
+                     --fragment the fragment function of a pipeline that has one",
+                    function.info().name
+                )));
+            }
+            if render_options {
+                return Err(Failure::new(
+                    "a fragment function compiled alone takes no render pipeline option \
+                     (--vertex-descriptor, --depth-format, --stencil-format, --raster-samples, \
+                     --vertex-amplification-count)",
+                ));
+            }
+            let entry_point = function.info().name.to_string();
+            let compiled = device
+                .compile_function(
+                    &with_constants(function, &constants),
+                    &LoweringInputs::new(),
+                    &budget,
+                )
+                .map_err(refusal)?;
+            let module = device
+                .profile()
+                .link_standalone(&compiled)
+                .map_err(refusal)?;
+            Ok(Compiled::Fragment(Box::new(StandaloneFragment {
+                entry_point,
+                module,
+            })))
+        }
         other => Err(Failure::new(format!(
             "{} is a {other:?} function; the tool compiles kernels and render pipelines",
             function.info().name
@@ -434,7 +498,8 @@ fn compile(args: &Args, device: &Device, library: &Library) -> Result<Compiled, 
     }
 }
 
-/// The function `name` names, or the library's only kernel or vertex function.
+/// The function `name` names, or the library's only kernel or vertex function, or, where it has
+/// none, its only fragment function.
 fn select(library: &Library, name: Option<&str>) -> Result<Function, Failure> {
     if let Some(name) = name {
         return library
@@ -446,9 +511,14 @@ fn select(library: &Library, name: Option<&str>) -> Result<Function, Failure> {
         .filter(|(_, f)| matches!(f.stage, FunctionStage::Kernel | FunctionStage::Vertex))
         .map(|(index, _)| index)
         .collect();
-    match starts[..] {
-        [index] => library
-            .function_at(index)
+    let fragments: Vec<u32> = (0u32..)
+        .zip(library.functions())
+        .filter(|(_, f)| f.stage == FunctionStage::Fragment)
+        .map(|(index, _)| index)
+        .collect();
+    match (&starts[..], &fragments[..]) {
+        ([index], _) | ([], [index]) => library
+            .function_at(*index)
             .map_err(|e| Failure::detailed("input not read", e.to_string())),
         _ => {
             let listed: Vec<String> = library
@@ -606,8 +676,10 @@ struct Meta<'a> {
     profile: String,
     stages: Vec<StageMeta<'a>>,
     layout: &'a PipelineLayout,
-    interface: &'a PipelineInterface,
-    dependencies: &'a [RuntimeDependency],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interface: Option<&'a PipelineInterface>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dependencies: Option<&'a [RuntimeDependency]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     metal_info: Option<&'a ComputePipelineMetalInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -622,32 +694,49 @@ struct StageMeta<'a> {
     stage: &'static str,
     spirv: &'a str,
     entry_point: &'a str,
-    specialization: &'a SpecializationLayout,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    specialization: Option<&'a SpecializationLayout>,
     required_subgroup_size: Option<u32>,
-    stage_flags: vk::PipelineShaderStageCreateFlags,
-    reconvergence: Reconvergence,
-    precision_notes: &'a [PrecisionNote],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stage_flags: Option<vk::PipelineShaderStageCreateFlags>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reconvergence: Option<Reconvergence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    precision_notes: Option<&'a [PrecisionNote]>,
 }
 
 fn write_meta(
     path: &str,
     compiled: &Compiled,
     device: &Device,
-    stages: &[&StageModule],
+    outputs: &[Output<'_>],
     paths: &[String],
 ) -> Result<(), Failure> {
-    let stages = stages
+    let stages = outputs
         .iter()
         .zip(paths)
-        .map(|(stage, spirv)| StageMeta {
-            stage: stage_suffix(stage.stage),
-            spirv,
-            entry_point: &stage.entry_point,
-            specialization: &stage.specialization,
-            required_subgroup_size: stage.required_subgroup_size,
-            stage_flags: stage.stage_flags,
-            reconvergence: stage.reconvergence,
-            precision_notes: &stage.precision_notes,
+        .map(|(output, spirv)| match (output.module, compiled) {
+            (Some(stage), _) => StageMeta {
+                stage: stage_suffix(output.stage),
+                spirv,
+                entry_point: &stage.entry_point,
+                specialization: Some(&stage.specialization),
+                required_subgroup_size: stage.required_subgroup_size,
+                stage_flags: Some(stage.stage_flags),
+                reconvergence: Some(stage.reconvergence),
+                precision_notes: Some(&stage.precision_notes),
+            },
+            (None, Compiled::Fragment(f)) => StageMeta {
+                stage: stage_suffix(output.stage),
+                spirv,
+                entry_point: &f.entry_point,
+                specialization: None,
+                required_subgroup_size: None,
+                stage_flags: None,
+                reconvergence: None,
+                precision_notes: None,
+            },
+            (None, _) => unreachable!("a pipeline's module carries its stage's facts"),
         })
         .collect();
     let profile = hex(&device.profile().fingerprint());
@@ -657,8 +746,8 @@ fn write_meta(
             profile,
             stages,
             layout: &p.layout,
-            interface: &p.interface,
-            dependencies: &p.dependencies,
+            interface: Some(&p.interface),
+            dependencies: Some(&p.dependencies),
             metal_info: Some(&p.metal_info),
             vertex_input: None,
             graphics: None,
@@ -669,12 +758,24 @@ fn write_meta(
             profile,
             stages,
             layout: &p.layout,
-            interface: &p.interface,
-            dependencies: &p.dependencies,
+            interface: Some(&p.interface),
+            dependencies: Some(&p.dependencies),
             metal_info: None,
             vertex_input: Some(&p.vertex_input),
             graphics: Some(&p.graphics),
             variant_bits: p.variant_bits,
+        },
+        Compiled::Fragment(f) => Meta {
+            kind: "fragment",
+            profile,
+            stages,
+            layout: &f.module.layout,
+            interface: None,
+            dependencies: None,
+            metal_info: None,
+            vertex_input: None,
+            graphics: None,
+            variant_bits: 0,
         },
     };
     let json = serde_json::to_string_pretty(&meta)

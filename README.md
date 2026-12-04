@@ -96,6 +96,10 @@ metal2vulkan kernel.ll kernel.spv --profile device.json --emit-meta kernel.json
   "factor_step_function": "Constant", "output_winding_order": "CounterClockwise",
   "control_point_index_type": "UInt32", "factor_scale_enabled": false}`); without it the pipeline
   has no tessellation state of its own, which is Metal's default state.
+- A library whose only function is a fragment function, or a fragment function named with
+  `--function`, compiles alone and writes `.frag.spv`: the module is linked on its own and its
+  interface is the function's own inputs. It takes no render pipeline option; `--emit-meta` writes
+  its stage and layout.
 - A vertex function that returns no value, with no `--fragment`, compiles with rasterization
   disabled, the one pipeline Metal makes of it.
 - A compile that needs a pipeline input fails naming it and the option that supplies it:
