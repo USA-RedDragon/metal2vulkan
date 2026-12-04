@@ -1,5 +1,6 @@
 fixture	entry	amd-780m-hawkpoint-radv	amd-780m-radv	amd-rdna2-apu-radv	gate-lavapipe	gate-lavapipe-x86_64	intel-arl-anv	intel-irisxe-anv	intel-irisxe-rplp-anv	intel-uhd770-rpls-anv	lavapipe	moltenvk-m3	nvidia-pascal-linux	nvidia-rtx50-linux	nvidia-rtx5080-laptop	runtime-floor
 fragment_constant_color.ll	fragment_constant_color	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
+fragment_converter_flat_integer.ll	converter_flat_integer	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
 fragment_custom_imageblock.ll	fragment_custom_imageblock	Unsupported{Imageblocks; NotImplemented}	Unsupported{Imageblocks; NotImplemented}	Unsupported{Imageblocks; NotImplemented}	Unsupported{Imageblocks; NotImplemented}	Unsupported{Imageblocks; NotImplemented}	Unsupported{Imageblocks; NotImplemented}	Unsupported{Imageblocks; NotImplemented}	Unsupported{Imageblocks; NotImplemented}	Unsupported{Imageblocks; NotImplemented}	Unsupported{Imageblocks; NotImplemented}	Unsupported{Imageblocks; NotImplemented}	Unsupported{Imageblocks; NotImplemented}	Unsupported{Imageblocks; NotImplemented}	Unsupported{Imageblocks; NotImplemented}	Unsupported{Imageblocks; NotImplemented}
 fragment_depth_stencil.ll	fragment_depth_stencil	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
 fragment_escaping_pointer_integers.ll	escaping_pointer_integers	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
@@ -31,6 +32,9 @@ kernel_cloned_continuation_uniform_read.ll	cloned_continuation_uniform_read	ok	o
 kernel_compare_two_element_pointers.ll	compare_two_element_pointers	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
 kernel_constant_cursor_across_a_call.ll	kernel_constant_cursor_across_a_call	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
 kernel_convert_fma_fract.ll	kernel_convert_fma_fract	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
+kernel_converter_descriptor_heap.ll	heap_texture_read	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
+kernel_converter_descriptor_heap.ll	heap_texture_write	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
+kernel_converter_module_flags.ll	converter_flags_store	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
 kernel_copy_a_float_run.ll	copy_a_float_run	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
 kernel_copy_word.ll	copy_word	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
 kernel_copy_word_declared_read.ll	copy_word_declared_read	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
@@ -181,6 +185,7 @@ vertex_fetch_buffer_without_address_space.ll	fetch_from_device	ok	ok	ok	ok	ok	ok
 vertex_fetch_buffer_without_address_space.ll	fetch_from_constant	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
 vertex_narrow_attributes.ll	vertex_narrow_attributes	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
 vertex_patch_input_user_key.ll	patch_input_user_key	NeedsInput{VertexDescriptor { attribute: 2 }}	NeedsInput{VertexDescriptor { attribute: 2 }}	NeedsInput{VertexDescriptor { attribute: 2 }}	NeedsInput{VertexDescriptor { attribute: 2 }}	NeedsInput{VertexDescriptor { attribute: 2 }}	NeedsInput{VertexDescriptor { attribute: 2 }}	NeedsInput{VertexDescriptor { attribute: 2 }}	NeedsInput{VertexDescriptor { attribute: 2 }}	NeedsInput{VertexDescriptor { attribute: 2 }}	NeedsInput{VertexDescriptor { attribute: 2 }}	NeedsInput{VertexDescriptor { attribute: 2 }}	NeedsInput{VertexDescriptor { attribute: 2 }}	NeedsInput{VertexDescriptor { attribute: 2 }}	NeedsInput{VertexDescriptor { attribute: 2 }}	NeedsInput{VertexDescriptor { attribute: 2 }}
+vertex_stack_return_aggregate.ll	stack_return_vertex	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
 vertex_varying_triangle.ll	vertex_varying_triangle	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
 engine/a1_bool_from_float.air.ll	a1_bool_from_float	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
 engine/a1_bool_from_float.ll	a1_bool_from_float	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok	ok
