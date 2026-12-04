@@ -225,7 +225,9 @@ impl Attrs {
             _ => return Err(site.err(AbiError::BadValue, Some(Key::Sample.name()))),
         };
         match (self.flat, sampling, self.perspective) {
-            (true, None, None) => Ok(Some(Interpolation::Flat)),
+            (true, None | Some(Sampling::Center | Sampling::Centroid | Sampling::Sample), None) => {
+                Ok(Some(Interpolation::Flat))
+            }
             (false, Some(sampling), Some(perspective)) => Ok(Some(Interpolation::Smooth {
                 sampling,
                 perspective,
