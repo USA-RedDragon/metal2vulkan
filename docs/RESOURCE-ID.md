@@ -241,6 +241,28 @@ its whole levels and `q` its fraction, the level is `L + 1` where `q` is above o
 The LOD clamps themselves, `lodAverage` and the anisotropy's degree are not in the word: the
 Vulkan sampler applies them.
 
+## Ray tracing handles: a device address
+
+A visible-function table, an intersection function table and an acceleration structure that a
+shader loads from memory (a ray-tracing dispatch argument, the converter's `IRDispatchRaysArgument`,
+holds all three as 8-byte values) are not texture or sampler IDs: they have no index and no word.
+Their `gpuResourceID` is the 64-bit **device address** of the object, the value Vulkan's
+`bufferDeviceAddress` gives for the buffer that holds the table's words (the layout of
+`pipeline::table`, the same one a table bound at a buffer slot reads) and
+`vkGetAccelerationStructureDeviceAddressKHR` gives for the structure. The consumer writes that
+address wherever the Metal program writes the object's ID.
+
+- A table read through a handle is read through `PhysicalStorageBuffer64`, as a buffer reached
+  through a guest address is, and its words answer `is_null_visible_function_table`, the size and
+  the entry's function handle as a slot-bound table's do. A handle of 0 is a null table.
+- An acceleration structure is `OpConvertUToAccelerationStructureKHR` of the address, which needs
+  `bufferDeviceAddress` and `accelerationStructure`; a handle of 0 is the empty structure (no
+  hits).
+- Metal's own resource IDs of these objects are what a program that bypasses the runtime would
+  write; the runtime hands out the address in their place, as it hands out the texture index.
+  A program that does arithmetic on the ID, or reads it as anything but an opaque 64-bit value, is
+  outside this rule.
+
 ## Test vectors
 
 [`crates/metal2vulkan/tests/resource_words.tsv`](../crates/metal2vulkan/tests/resource_words.tsv)
