@@ -880,6 +880,8 @@ field	metal2vulkan-air::abi::BufferArg.layout	pub layout: Option<StructRef>
 field	metal2vulkan-air::abi::BufferArg.location	pub location: Slot
 field	metal2vulkan-air::abi::BufferArg.raster_order_group	pub raster_order_group: Option<u32>
 field	metal2vulkan-air::abi::BufferArg.space	pub space: AddrSpace
+field	metal2vulkan-air::abi::CompileOptions.allow_mismatched_component_counts	pub allow_mismatched_component_counts: bool
+field	metal2vulkan-air::abi::CompileOptions.converter	pub converter: Option<Version>
 field	metal2vulkan-air::abi::CompileOptions.denorms_disable	pub denorms_disable: bool
 field	metal2vulkan-air::abi::CompileOptions.fast_math	pub fast_math: Option<bool>
 field	metal2vulkan-air::abi::CompileOptions.framebuffer_fetch	pub framebuffer_fetch: Option<bool>

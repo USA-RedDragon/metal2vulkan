@@ -232,6 +232,14 @@ pub struct CompileOptions {
     pub denorms_disable: bool,
     /// `air.compile.framebuffer_fetch_enable` / `_disable`.
     pub framebuffer_fetch: Option<bool>,
+    /// `agx.allow_mismatched_component_counts` (`i32 1`): the module's stage interface may be
+    /// matched against a neighbouring stage's whose variable of the same user key has another
+    /// component count. The converter sets it on every stage it emits.
+    pub allow_mismatched_component_counts: bool,
+    /// `irc.version_major`, `irc.version_minor` and `irc.version_patch`: the version of Apple's
+    /// Metal shader converter that wrote the module (`None`: none of the three is stated; a part
+    /// not stated reads 0). It does not change the translation.
+    pub converter: Option<Version>,
 }
 
 /// The `air.max_*` module flags: the argument-table sizes the module was compiled against.

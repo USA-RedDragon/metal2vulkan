@@ -136,8 +136,18 @@ pub(super) fn decode(
                 }));
                 n.finish()?;
             }
-            Named::CompileOptions => abi.compile = compile_options(m, ops, &site, cx.meter)?,
-            Named::ModuleFlags => abi.limits = module_flags(m, ops, &site, cx.meter)?,
+            Named::CompileOptions => {
+                abi.compile = CompileOptions {
+                    allow_mismatched_component_counts: abi
+                        .compile
+                        .allow_mismatched_component_counts,
+                    converter: abi.compile.converter,
+                    ..compile_options(m, ops, &site, cx.meter)?
+                }
+            }
+            Named::ModuleFlags => {
+                abi.limits = module_flags(m, ops, &site, cx.meter, &mut abi.compile)?
+            }
             Named::Ident => {
                 // Only the first producer is kept, so only it is allocated and charged.
                 for &id in ops {
@@ -390,15 +400,19 @@ fn plain_signature(n: &mut Ops<'_>, site: &Site) -> Result<LinkageSignature, Err
 /// decoded; `wchar_size`, `frame-pointer`, `SDK Version`, and debug info's `Dwarf Version` and
 /// `Debug Info Version` are LLVM's and carry nothing the translation reads; `air.workaround.sampler_state_variable_length_encoding` (an `i1`) names the
 /// form of the module's constexpr sampler words, which each `air.sampler_state` global's own type
-/// states; any other flag is unknown.
+/// states; `agx.allow_mismatched_component_counts` (an `i32` of 0 or 1) and the converter's
+/// `irc.version_*` parts land in `compile`; any other flag is unknown.
 fn module_flags(
     m: &Module,
     ops: &[MdId],
     site: &Site,
     meter: &mut Meter,
+    compile: &mut CompileOptions,
 ) -> Result<ModuleLimits, Error> {
     let key = Some("llvm.module.flags");
     let mut l = ModuleLimits::default();
+    let mut seen_mismatch = false;
+    let mut converter: [Option<u32>; 3] = [None; 3];
     for &id in ops {
         meter.tick(1)?;
         let mut n = Ops::node(m, id, site.clone())?;
@@ -420,6 +434,28 @@ fn module_flags(
                 n.finish()?;
                 continue;
             }
+            b"agx.allow_mismatched_component_counts" => {
+                let v = n.u32(key)?;
+                if v > 1 || seen_mismatch {
+                    return Err(site.err(AbiError::BadValue, key));
+                }
+                seen_mismatch = true;
+                compile.allow_mismatched_component_counts = v == 1;
+                n.finish()?;
+                continue;
+            }
+            b"irc.version_major" | b"irc.version_minor" | b"irc.version_patch" => {
+                let part = match flag {
+                    b"irc.version_major" => &mut converter[0],
+                    b"irc.version_minor" => &mut converter[1],
+                    _ => &mut converter[2],
+                };
+                if part.replace(n.u32(key)?).is_some() {
+                    return Err(site.err(AbiError::BadValue, key));
+                }
+                n.finish()?;
+                continue;
+            }
             // Apple's metalfe-32023.886 sets it (`i1 true`) on an AIR 2.7 module whose constexpr
             // samplers it writes in AIR 2.6's one-word form (bit 63 set) rather than AIR 2.7's two
             // words. `sampler::decode_global` reads either form from the global's type.
@@ -434,6 +470,14 @@ fn module_flags(
             return Err(site.err(AbiError::BadValue, key));
         }
         n.finish()?;
+    }
+    if converter.iter().any(Option::is_some) {
+        let [major, minor, patch] = converter.map(Option::unwrap_or_default);
+        compile.converter = Some(Version {
+            major,
+            minor,
+            patch,
+        });
     }
     Ok(l)
 }
