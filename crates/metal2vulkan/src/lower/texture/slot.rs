@@ -253,6 +253,11 @@ pub struct HeapPlan {
     /// queried, or sampled.
     pub class: Option<ImageHandleClass>,
     pub decl: Option<ImageDecl>,
+    /// A `read_write` storage group whose level count is queried: the sampled class of its shape
+    /// and its declaration, set by [`finish`]. A query of a storage image needs a sampled one, so
+    /// the count is the level count of the sampled view the set-1 sampled array holds at the same
+    /// element.
+    pub levels: Option<(ImageHandleClass, ImageDecl)>,
     /// Some group of its heap class is left out-of-bounds stores and some out-of-bounds loads
     /// by the device, so the class's array is decorated `Volatile`; set by [`finish`].
     pub volatile: bool,
@@ -268,6 +273,7 @@ impl HeapPlan {
             uses: Uses::default(),
             class: None,
             decl: None,
+            levels: None,
             volatile: false,
         }
     }
@@ -1148,7 +1154,16 @@ pub fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
         // the element's extent and its level, layer and sample counts, and accesses no texel
         // (Vulkan's image query instructions), so no numeric type of the texture changes its
         // answer.
-        heap.push((*group, (class, decl)));
+        let levels = match h.access == ImageAccess::Storage && h.uses.levels {
+            true => {
+                let mut sampled = HeapPlan::new(ImageAccess::Sampled);
+                sampled.shape = Some(shape);
+                sampled.uses.query = true;
+                Some(declare_heap(cx, &sampled, shape)?)
+            }
+            false => None,
+        };
+        heap.push((*group, (class, decl), levels));
     }
     if let Some(needs) = input {
         return Err(needs);
@@ -1156,7 +1171,7 @@ pub fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
     // The groups of one heap class index one array: a load through any of them may meet a store
     // through any other at the same element.
     let mut class_uses: std::collections::BTreeMap<ImageHandleClass, Uses> = Default::default();
-    for (group, (class, _)) in &heap {
+    for (group, (class, _), _) in &heap {
         if let Some(h) = cx.families.texture.heap.get(group) {
             let u = class_uses.entry(*class).or_default();
             u.read |= h.uses.read;
@@ -1182,10 +1197,11 @@ pub fn finish(cx: &mut SelectCx<'_>) -> Result<(), Error> {
         .filter(|(class, u)| forwards(cx, u, class.dim == SymDim::Buffer))
         .map(|(class, _)| *class)
         .collect();
-    for (group, (class, decl)) in heap {
+    for (group, (class, decl), levels) in heap {
         if let Some(h) = cx.families.texture.heap.get_mut(&group) {
             h.class = Some(class);
             h.decl = Some(decl);
+            h.levels = levels;
             h.volatile = volatile_classes.contains(&class);
         }
     }
