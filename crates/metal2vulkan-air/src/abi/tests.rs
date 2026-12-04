@@ -4641,6 +4641,77 @@ fn control_point_fetches_are_exposed() {
     );
 }
 
+/// AIR 2.1's compiler follows a post-tessellation vertex function's `air.patch_input` location,
+/// and each control-point field's, with the attribute's user key (`generated(__air_placeholder__)`),
+/// as it does a vertex input's. The attribute binds by its location, so the key is read and not
+/// kept: the keyed function decodes to the unkeyed one's ABI.
+#[test]
+fn a_patch_input_s_and_a_control_point_field_s_location_may_carry_its_user_key() {
+    let post = |key: Option<&'static str>| {
+        module_with(move |b| {
+            let ptr = b.ptr(AddrSpace::Thread);
+            let void = b.void();
+            let i32t = b.int(32);
+            let f32t = b.float();
+            let float4 = b.vector(f32t, 4);
+            let point = b.struct_ty(&[float4]);
+            let fetch_ty = b.fn_ty(point, &[i32t, ptr]);
+            let fetch = b.declare("fetch", fetch_ty);
+            let f = entry_fn(b, "post", void, &[float4, ptr]);
+            let function = node(b, &[S("air.patch_control_point_function"), F(fetch)]);
+            let mut field_ops = vec![S("air.location_index"), I(0), I(1)];
+            field_ops.extend(key.map(S));
+            field_ops.extend([
+                S("air.arg_type_name"),
+                S("float4"),
+                S("air.arg_name"),
+                S("p"),
+            ]);
+            let field = node(b, &field_ops);
+            let mut patch_ops = vec![
+                I(0),
+                S("air.patch_input"),
+                S("air.location_index"),
+                I(6),
+                I(1),
+            ];
+            patch_ops.extend(key.map(S));
+            patch_ops.extend([
+                S("air.arg_type_name"),
+                S("float4"),
+                S("air.arg_name"),
+                S("q"),
+            ]);
+            let patch_input = node(b, &patch_ops);
+            let input = node(
+                b,
+                &[
+                    I(1),
+                    S("air.patch_control_point_input"),
+                    N(function),
+                    N(field),
+                ],
+            );
+            let inputs = node(b, &[N(patch_input), N(input)]);
+            let outputs = node(b, &[]);
+            let patch = node(
+                b,
+                &[
+                    S("air.patch"),
+                    S("triangle"),
+                    S("air.patch_control_point"),
+                    I(3),
+                ],
+            );
+            let e = node(b, &[F(f), N(outputs), N(inputs), N(patch)]);
+            b.named_md("air.vertex", &[e]);
+        })
+    };
+    let unkeyed = post(None).unwrap();
+    let keyed = post(Some("generated(__air_placeholder__)")).unwrap();
+    assert_eq!(keyed.entries[0].params, unkeyed.entries[0].params);
+}
+
 /// A patch control-point input belongs to a post-tessellation vertex function alone. Metal's
 /// compiler writes `air.patch_control_point_input` for no kernel, and Metal makes no compute
 /// pipeline of a kernel that takes one: an M3 Max under macOS 27.0.1 makes the library and the
