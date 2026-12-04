@@ -4548,14 +4548,17 @@ cache is answered compile-required on both.
   launch there made its set in 0.06 s from a full blob, and in 0.83-2.03 s around a replacement. The
   bound's host memory on that host: a full cache's seed holds about twice its data from device start
   (above).
-- Ray tracing's bound acceleration structure is not built (ray tracing is out of scope,
-  docs/REFUSALS.md's `RayTracing` row). The runtime makes no acceleration structure, no encoder
+- Ray tracing's acceleration structures are not built by the runtime. It makes none, no encoder
   binds one (`setAccelerationStructure:atBufferIndex:`), and nothing supplies the instance count
   of a bound instance structure that the translator's intersection reads. Device creation enables
-  neither `rayQuery` nor `accelerationStructure`, so a function that takes an acceleration
-  structure is refused when its state is made, as the translator refuses it on a device without
-  them (`Unsupported{RayTracing}` naming the two features, the translator's
-  `tests::engine_ray_tracing`).
+  `rayQuery` and `accelerationStructure`, with `VK_KHR_ray_query`, `VK_KHR_acceleration_structure`
+  and `VK_KHR_deferred_host_operations`, where the device lists the three and reports both
+  (`floor::RAY_EXTENSIONS`), and neither otherwise, where a function that intersects rays is
+  refused when its state is made (`Unsupported{RayTracing}` naming the two features). On such a
+  device the consumer builds a structure with the device's raw handles (`Device::raw`) and writes
+  its device address where the function reads it (docs/RESOURCE-ID.md, ray tracing handles): the
+  Metal shader converter's ray-generation functions read their structure, intersection function
+  table and visible function table that way (`tests::ray_queries`, on an RTX 3090).
 - A sample at a texel offset the shader computes, on a device without `maintenance8` (Chosen by a
   query): the sample branches over the offset's values, one branch per combination of the 16
   values of each lane the shader computes (256 for a 2D offset), each with its value as

@@ -139,6 +139,7 @@ mod push_window;
 mod quad_control;
 mod query_only_textures;
 mod raster;
+mod ray_queries;
 mod read_write_tier;
 mod readback;
 pub(crate) mod real_size;

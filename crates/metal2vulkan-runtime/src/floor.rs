@@ -182,6 +182,20 @@ pub const BARYCENTRIC_EXTENSIONS: &[&CStr] = &[ash::khr::fragment_shader_barycen
 /// `Unsupported{MeshShading}`, naming what the device lacks).
 pub const MESH_EXTENSIONS: &[&CStr] = &[ash::ext::mesh_shader::NAME];
 
+/// The device extensions of ray intersection (`VK_KHR_acceleration_structure`, which needs
+/// `VK_KHR_deferred_host_operations`, and `VK_KHR_ray_query`): device creation enables them, with
+/// `rayQuery` and `accelerationStructure` ([`RAY_QUERIES`]), where the device lists all three and
+/// reports both, and none of them otherwise. A device without them refuses every function that
+/// intersects rays (the translator's `Unsupported{RayTracing}`, naming what the device lacks).
+/// The runtime builds no acceleration structure: the consumer builds one with the device's raw
+/// handles ([`Device::raw`](crate::Device::raw)) and writes its device address where the function
+/// reads it (`docs/RESOURCE-ID.md`, ray tracing handles).
+pub const RAY_EXTENSIONS: &[&CStr] = &[
+    ash::khr::deferred_host_operations::NAME,
+    ash::khr::acceleration_structure::NAME,
+    ash::khr::ray_query::NAME,
+];
+
 /// The device extensions of Metal's indirect command buffers of draws
 /// (`VK_EXT_device_generated_commands`) and of the one structure its preprocess memory takes
 /// beside it (`VkBufferUsageFlags2CreateInfoKHR`, for `VK_BUFFER_USAGE_2_PREPROCESS_BUFFER_BIT_EXT`),
@@ -261,6 +275,12 @@ pub(crate) fn shader_extension(name: &CStr) -> Option<VkExtension> {
         Some(VkExtension::ExtSampleLocations)
     } else if name == ash::ext::mesh_shader::NAME {
         Some(VkExtension::ExtMeshShader)
+    } else if name == ash::khr::deferred_host_operations::NAME {
+        Some(VkExtension::KhrDeferredHostOperations)
+    } else if name == ash::khr::acceleration_structure::NAME {
+        Some(VkExtension::KhrAccelerationStructure)
+    } else if name == ash::khr::ray_query::NAME {
+        Some(VkExtension::KhrRayQuery)
     } else {
         None
     }
@@ -474,6 +494,13 @@ pub struct Features {
     /// lists it, and `taskShader` and `meshShader` enabled with `multiDrawIndirect`
     /// ([`MESH_EXTENSIONS`]); none of its other features.
     pub mesh: vk::PhysicalDeviceMeshShaderFeaturesEXT<'static>,
+    /// `VkPhysicalDeviceRayQueryFeaturesKHR`, of `VK_KHR_ray_query`: read where the device lists
+    /// it, and `rayQuery` enabled with `accelerationStructure` ([`RAY_EXTENSIONS`]).
+    pub ray_query: vk::PhysicalDeviceRayQueryFeaturesKHR<'static>,
+    /// `VkPhysicalDeviceAccelerationStructureFeaturesKHR`, of `VK_KHR_acceleration_structure`:
+    /// read where the device lists it, and `accelerationStructure` enabled with `rayQuery`
+    /// ([`RAY_EXTENSIONS`]); none of its other features.
+    pub acceleration_structure: vk::PhysicalDeviceAccelerationStructureFeaturesKHR<'static>,
 }
 
 /// One feature: the Vulkan structure that reports it, its member as ash spells it, the member, and
@@ -554,6 +581,12 @@ macro_rules! feature {
     };
     (@structure mesh) => {
         "VkPhysicalDeviceMeshShaderFeaturesEXT"
+    };
+    (@structure ray_query) => {
+        "VkPhysicalDeviceRayQueryFeaturesKHR"
+    };
+    (@structure acceleration_structure) => {
+        "VkPhysicalDeviceAccelerationStructureFeaturesKHR"
     };
     (@translator) => {
         None
@@ -906,6 +939,13 @@ pub(crate) const MESH_STAGES: &[Feature] = &[
     feature!(core.multi_draw_indirect => MultiDrawIndirect),
 ];
 
+/// The features of ray intersection ([`RAY_EXTENSIONS`]): enabled together where the device lists
+/// the three extensions and reports both, and none otherwise. No answer chooses a second form.
+pub(crate) const RAY_QUERIES: &[Feature] = &[
+    feature!(ray_query.ray_query => RayQuery),
+    feature!(acceleration_structure.acceleration_structure => AccelerationStructure),
+];
+
 /// The features of [`INDIRECT_COMMANDS`]: enabled together where the device offers indirect
 /// command buffers ([`IndirectCommandLimits`]), and neither otherwise. The translator is told of
 /// neither `maintenance5` nor `VK_KHR_maintenance5`: told, it would hold `A8Unorm` in `A8_UNORM`
@@ -940,6 +980,7 @@ pub(crate) const ENABLED: &[&[Feature]] = &[
     EXTENDED_DYNAMIC_STATE,
     INDIRECT_COMMAND_FEATURES,
     MESH_STAGES,
+    RAY_QUERIES,
 ];
 
 /// Each feature of a table device creation enables ([`ENABLED`]) that the translator names, with
@@ -958,6 +999,7 @@ pub(crate) fn creation_extensions() -> impl Iterator<Item = &'static CStr> {
         .chain(BARYCENTRIC_EXTENSIONS)
         .chain(INDIRECT_COMMANDS)
         .chain(MESH_EXTENSIONS)
+        .chain(RAY_EXTENSIONS)
         .copied()
 }
 
@@ -1194,7 +1236,8 @@ pub struct Capabilities {
     /// [`INDIRECT_COMMANDS`] where the device lists both and reports their features
     /// ([`indirect_commands`](Self::indirect_commands)), then [`MESH_EXTENSIONS`] where the device
     /// lists it and reports its three features (`taskShader`, `meshShader` and
-    /// `multiDrawIndirect`).
+    /// `multiDrawIndirect`), then [`RAY_EXTENSIONS`] where the device lists all three and reports
+    /// `rayQuery` and `accelerationStructure`.
     pub extensions: Vec<&'static CStr>,
     /// The first queue family with graphics and compute, whose timestamps the floor checked.
     pub queue_family: u32,
@@ -1345,6 +1388,8 @@ unsafe fn query(
         let pipeline_robustness_listed = listed(ash::ext::pipeline_robustness::NAME);
         let extended_dynamic_state_listed = listed(ash::ext::extended_dynamic_state::NAME);
         let mesh_listed = listed(ash::ext::mesh_shader::NAME);
+        let ray_query_listed = listed(ash::khr::ray_query::NAME);
+        let acceleration_structure_listed = listed(ash::khr::acceleration_structure::NAME);
 
         let Features {
             core,
@@ -1370,6 +1415,8 @@ unsafe fn query(
             pipeline_robustness,
             extended_dynamic_state,
             mesh,
+            ray_query,
+            acceleration_structure,
         } = &mut queried.features;
         let mut features = vk::PhysicalDeviceFeatures2::default()
             .push_next(&mut *vulkan11)
@@ -1432,6 +1479,12 @@ unsafe fn query(
         if mesh_listed {
             features = features.push_next(&mut *mesh);
         }
+        if ray_query_listed {
+            features = features.push_next(&mut *ray_query);
+        }
+        if acceleration_structure_listed {
+            features = features.push_next(&mut *acceleration_structure);
+        }
         instance.get_physical_device_features2(physical, &mut features);
         *core = features.features;
         vulkan11.p_next = std::ptr::null_mut();
@@ -1456,6 +1509,8 @@ unsafe fn query(
         pipeline_robustness.p_next = std::ptr::null_mut();
         extended_dynamic_state.p_next = std::ptr::null_mut();
         mesh.p_next = std::ptr::null_mut();
+        ray_query.p_next = std::ptr::null_mut();
+        acceleration_structure.p_next = std::ptr::null_mut();
 
         queried.families = instance.get_physical_device_queue_family_properties(physical);
         queried.memory = instance.get_physical_device_memory_properties(physical);
@@ -1605,6 +1660,13 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
             *(feature.field)(&mut features) = vk::TRUE;
         }
     }
+    let rays = RAY_EXTENSIONS.iter().all(|&name| listed(name))
+        && (RAY_QUERIES.iter()).all(|feature| *(feature.field)(&mut reported) == vk::TRUE);
+    if rays {
+        for feature in RAY_QUERIES {
+            *(feature.field)(&mut features) = vk::TRUE;
+        }
+    }
     Ok(Capabilities {
         float16: features.vulkan12.shader_float16 == vk::TRUE,
         storage_read_without_format: features.core.shader_storage_image_read_without_format
@@ -1638,6 +1700,7 @@ pub(crate) fn decide(device: &Queried) -> Result<Capabilities, BelowFloor> {
                     .filter(|_| indirect_commands.is_some()),
             )
             .chain(MESH_EXTENSIONS.iter().filter(|_| mesh))
+            .chain(RAY_EXTENSIONS.iter().filter(|_| rays))
             .copied()
             .collect(),
         queue_family,

@@ -1042,6 +1042,23 @@ pub fn runtime_enables(description: &DeviceDescription) -> EnableSet {
         .collect();
     kept.extensions
         .retain(|extension| runtime.extensions.contains(extension) || exposing.contains(extension));
+    // The runtime enables ray intersection as one set (`metal2vulkan_runtime::floor::
+    // RAY_EXTENSIONS`): both features and all three extensions, or none of them.
+    let ray_features = [
+        metal2vulkan::device::VkFeature::RayQuery,
+        metal2vulkan::device::VkFeature::AccelerationStructure,
+    ];
+    let ray_extensions = [
+        VkExtension::KhrRayQuery,
+        VkExtension::KhrAccelerationStructure,
+        VkExtension::KhrDeferredHostOperations,
+    ];
+    let rays = ray_features.iter().all(|f| kept.features.contains(f))
+        && ray_extensions.iter().all(|e| kept.extensions.contains(e));
+    if !rays {
+        kept.features.retain(|f| !ray_features.contains(f));
+        kept.extensions.retain(|e| !ray_extensions.contains(e));
+    }
     kept.recommended_enables()
 }
 

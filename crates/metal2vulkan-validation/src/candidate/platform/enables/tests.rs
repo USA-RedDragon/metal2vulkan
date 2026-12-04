@@ -245,7 +245,9 @@ fn no_context_enables_a_member_the_device_does_not_report() {
 /// with nothing to enable), none is a member the engine's vocabulary does not name, and every
 /// extension it enables is one of the set's or one exposing a feature it enables below that
 /// feature's core version. Ray queries, acceleration structures and deferred host operations,
-/// which ten profiles list, are among what no context enables.
+/// which ten profiles list, are enabled together or not at all: a context that enables any of the
+/// three extensions enables all three, with `rayQuery` and `accelerationStructure`
+/// (`metal2vulkan_runtime::floor::RAY_EXTENSIONS`).
 #[test]
 fn no_context_enables_what_the_runtime_never_enables() {
     let runtime = metal2vulkan_runtime::floor::enable_set();
@@ -280,12 +282,23 @@ fn no_context_enables_what_the_runtime_never_enables() {
                 "{name}: enables {vocabulary:?}, which the runtime never enables"
             );
         }
-        for never in [
+        let rays = [
             c"VK_KHR_ray_query",
             c"VK_KHR_acceleration_structure",
             c"VK_KHR_deferred_host_operations",
-        ] {
-            assert!(!enables.extensions.contains(never), "{name}: {never:?}");
+        ];
+        let listed = rays.map(|ray| enables.extensions.contains(ray));
+        assert!(
+            listed.iter().all(|l| *l) || listed.iter().all(|l| !*l),
+            "{name}: some of the ray extensions without the others: {listed:?}"
+        );
+        if listed[0] {
+            for feature in [F::RayQuery, F::AccelerationStructure] {
+                assert!(
+                    member_of(feature).is_some_and(|member| member.is_set(&enables.chain)),
+                    "{name}: the ray extensions without {feature:?}"
+                );
+            }
         }
         if member_of(F::RayQuery).is_some_and(|member| member.is_set(supported)) {
             listing_ray_queries += 1;

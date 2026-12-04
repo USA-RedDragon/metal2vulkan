@@ -2432,6 +2432,8 @@ fn every_device_the_loader_lists_is_above_the_floor() {
             mut pipeline_robustness,
             mut extended_dynamic_state,
             mut mesh,
+            mut ray_query,
+            mut acceleration_structure,
         } = capabilities.features;
         let mut features = vk::PhysicalDeviceFeatures2::default()
             .features(core)
@@ -2492,6 +2494,10 @@ fn every_device_the_loader_lists_is_above_the_floor() {
         }
         if enabled(ash::ext::mesh_shader::NAME) {
             features = features.push_next(&mut mesh);
+        }
+        if enabled(ash::khr::ray_query::NAME) {
+            features = features.push_next(&mut ray_query);
+            features = features.push_next(&mut acceleration_structure);
         }
         let extensions: Vec<*const c_char> = capabilities
             .extensions
