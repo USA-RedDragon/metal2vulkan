@@ -5836,6 +5836,7 @@ method	metal2vulkan-air::intrinsics::HandleKind::space	pub const fn space(self) 
 method	metal2vulkan-air::intrinsics::Imageblock::signature	pub fn signature(&self) -> Signature
 method	metal2vulkan-air::intrinsics::Immediates::flag	pub fn flag(&self, i: usize) -> Result<bool, IntrinsicError>
 method	metal2vulkan-air::intrinsics::Immediates::get	pub fn get(&self, i: usize) -> Result<u64, IntrinsicError>
+method	metal2vulkan-air::intrinsics::Immediates::last	pub fn last(&self) -> usize
 method	metal2vulkan-air::intrinsics::Immediates::new	pub fn new(sig: Signature, args: &'a [Value], consts: &'a ConstTable) -> Immediates<'a>
 method	metal2vulkan-air::intrinsics::IndirectCommand::records_address	pub fn records_address(self) -> bool
 method	metal2vulkan-air::intrinsics::IndirectCommand::signature	pub fn signature(&self) -> Signature

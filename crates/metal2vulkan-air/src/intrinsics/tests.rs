@@ -453,6 +453,35 @@ impl Consts {
     }
 }
 
+/// A memory intrinsic's volatile flag is its last operand: after the alignment the declaration of
+/// LLVM before 7 adds, as before the length's successor in the current one.
+#[test]
+fn a_memory_intrinsic_reads_its_volatile_flag_from_its_last_operand() {
+    let template = DeclClass::Llvm(LlvmIntrinsic::Memcpy {
+        dst: AddrSpace::Thread,
+        src: AddrSpace::Device,
+        len: Elem::I64,
+        volatile: false,
+    });
+    let mut c = Consts::new();
+    let ptr = Value::Arg(crate::ir::ArgIdx::new(0));
+    let len = c.int(Type::Int(64), Const::Int(400));
+    let (align, yes, no) = (c.i32(16), c.bool(true), c.bool(false));
+    for (args, volatile) in [
+        (vec![ptr, ptr, len, yes], true),
+        (vec![ptr, ptr, len, no], false),
+        (vec![ptr, ptr, len, align, yes], true),
+        (vec![ptr, ptr, len, align, no], false),
+    ] {
+        let Ok(Bound::Llvm(LlvmIntrinsic::Memcpy { volatile: got, .. })) =
+            bind(template, &args, &c.table)
+        else {
+            panic!("bind {args:?}");
+        };
+        assert_eq!(got, volatile, "{args:?}");
+    }
+}
+
 #[test]
 fn atomics_read_their_immediates() {
     let template = DeclClass::Air(air("air.atomic.global.add.u.i32"));
@@ -898,6 +927,45 @@ fn llvm_bases_decode_against_their_declarations() {
             "{name}"
         );
     }
+    // The declaration LLVM before 7 wrote: an `i32` alignment before the volatile flag.
+    let align = Operand::Imm(ImmKind::I32);
+    assert_eq!(
+        llvm(
+            "llvm.memcpy.p0i8.p1i8.i64",
+            void,
+            &[p0, p1, i64s, align, flag]
+        ),
+        DeclClass::Llvm(LlvmIntrinsic::Memcpy {
+            dst: AddrSpace::Thread,
+            src: AddrSpace::Device,
+            len: Elem::I64,
+            volatile: false,
+        })
+    );
+    assert!(matches!(
+        llvm(
+            "llvm.memmove.p1i8.p1i8.i32",
+            void,
+            &[p1, p1, i32s, align, flag]
+        ),
+        DeclClass::Llvm(LlvmIntrinsic::Memmove { .. })
+    ));
+    assert!(matches!(
+        llvm(
+            "llvm.memset.p0i8.i64",
+            void,
+            &[p0, Operand::Num(NumTy::scalar(Elem::I8)), i64s, align, flag]
+        ),
+        DeclClass::Llvm(LlvmIntrinsic::Memset { .. })
+    ));
+    assert_eq!(
+        llvm(
+            "llvm.memcpy.p0i8.p1i8.i64",
+            void,
+            &[p0, p1, i64s, flag, flag]
+        ),
+        DeclClass::Mismatch
+    );
     let i8s = Operand::Num(NumTy::scalar(Elem::I8));
     assert!(matches!(
         llvm("llvm.memset.p1.i32", void, &[p1, i8s, i32s, flag]),
