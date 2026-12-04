@@ -31,6 +31,9 @@ enum Move {
     /// `store [2 x i32] [7, 7]` into a threadgroup array, loaded back whole, element 1 stored to
     /// `out`.
     Threadgroup,
+    /// `store { <2 x float>, i32 } zeroinitializer` into a stack allocation, field 1 overwritten
+    /// from the constant buffer, the whole loaded back, its field 1 stored to `out`.
+    Stack,
 }
 
 /// `kernel k(constant void *in [[buffer(0)]], device void *out [[buffer(1)]])`, moving an aggregate
@@ -81,6 +84,12 @@ fn moved(how: Move) -> Entry {
         let k = m.constant(i32t, Const::Int(7));
         Value::Const(m.constant(tg_ty, Const::Aggregate([k, k].into())))
     };
+    let m_thread = m.ptr(AddrSpace::Thread);
+    let stack_ty = m.struct_ty(&[v2, i32t]);
+    let stack_zero = Value::Const(m.constant(stack_ty, Const::Null));
+    let zero64 = m.const_int(i64t, 0);
+    let one32 = m.const_int(i32t, 1);
+    let one = m.const_int(i32t, 1);
     let fty = m.fn_ty(void, &[cst, dev]);
     let mut f = m.define("k", fty);
     let load_as = |f: &mut FunctionBuilder<'_>, ty: TypeId, ptr: Value, volatile: bool| {
@@ -176,6 +185,44 @@ fn moved(how: Move) -> Entry {
             let x = extract(&mut f, i32t, whole, 1);
             store_as(&mut f, x, 4);
         }
+        Move::Stack => {
+            let thread = m_thread;
+            let slot = f.push(
+                thread,
+                InstKind::Alloca {
+                    ty: stack_ty,
+                    count: one,
+                    align: None,
+                },
+            );
+            f.push_void(InstKind::Store {
+                val: stack_zero,
+                ptr: slot,
+                align: Align::from_bytes(8),
+                volatile: false,
+                atomic: None,
+            });
+            let live = load_as(&mut f, i32t, arg(0), false);
+            let field1 = f.push(
+                thread,
+                InstKind::Gep {
+                    src_ty: stack_ty,
+                    base: slot,
+                    indices: [zero64, one32].into(),
+                    inbounds: true,
+                },
+            );
+            f.push_void(InstKind::Store {
+                val: live,
+                ptr: field1,
+                align: Align::from_bytes(4),
+                volatile: false,
+                atomic: None,
+            });
+            let whole = load_as(&mut f, stack_ty, slot, false);
+            let x = extract(&mut f, i32t, whole, 1);
+            store_as(&mut f, x, 4);
+        }
         Move::Wide => {
             let whole = load_as(&mut f, wide, arg(0), false);
             let x = extract(&mut f, f32t, whole, 7);
@@ -248,6 +295,17 @@ fn a_threadgroup_aggregate_is_split() {
     );
     assert_eq!(text.matches("= load i32").count(), 2, "{text}");
     assert_eq!(text.matches("store ").count(), 3, "{text}");
+}
+
+/// A whole struct stored to and loaded from a stack allocation, where the rest of the body
+/// writes it in part, is its members' accesses as a buffer's is.
+#[test]
+fn a_stack_aggregate_is_split() {
+    let text = body_text(&moved(Move::Stack));
+    assert!(
+        !text.contains("load %t") && !text.contains("store c"),
+        "{text}"
+    );
 }
 
 /// A volatile access, an aggregate that holds a pointer, and one of more members than the split
