@@ -16,15 +16,13 @@
 //!   whatever the device's robustness. A null id and every id the directory misses read a null
 //!   table of size 0 (Metal's answer for a null id; an id of a released table, or of another
 //!   state's, is undefined there).
-//! - **The snapshot**. The read takes the tables' words from the stage's function-table snapshot
-//!   (`Synthetic(FunctionTableSnapshot)`): one storage buffer the binder writes per command as the
-//!   command buffer commits
-//!   (`bind::FunctionTableSnapshot`), word 0 the null table's record (a word count of 0) and then
-//!   each listed table's record, its word count and its words. The directory gives each listed
-//!   id its record's word offset `e` in place of an element, so a miss and the null id read the
-//!   null table. Word `w` is checked against the record's count, always: `snapshot[e + 1 + w]`
-//!   below it and 0 at or past it (a null entry), so no read leaves the record. It needs no
-//!   feature past the directory's own storage buffer, on every device.
+//! - **Direct** (the default). The table's id is the device address of its words
+//!   (`docs/RESOURCE-ID.md`): word `w` is read at that address through `PhysicalStorageBuffer64`,
+//!   checked against the table's size word (word 1) as an addressed read is, with no directory
+//!   and no descriptor, which the identity domains admit. A null address reads the zero range
+//!   (`PushField::ZeroAddress`), whose words are all 0: a null table of size 0. The stage's
+//!   function-table snapshot (`Synthetic(FunctionTableSnapshot)`), a descriptor the identity
+//!   domains refuse, is no longer read.
 //! - **Addressed**. Under `LoweringInputs::addressed_function_tables`, the variant a shape whose
 //!   listed tables may pass `maxStorageBufferRange` asks for, the directory's entry of an id holds
 //!   the device address of the table's words in its element and flags words (low, then high), and
@@ -45,9 +43,8 @@ use crate::lower::emit::EmitCx;
 use crate::lower::select::{DescriptorCounts, Plan, SelectCx};
 use crate::memory::handles::{self, EntryField};
 use crate::memory::leaf::{k32, WordMem};
-use crate::memory::views::{self, View};
 use crate::pipeline::facts::RuntimeFact;
-use crate::pipeline::sym::{ResourceKind, ResourceSlot, Stage, SyntheticBinding};
+use crate::pipeline::sym::{PushField, ResourceKind, ResourceSlot, Stage, SyntheticBinding};
 use crate::spirv::builder::constructs::{ArmEnd, ArmFn};
 use crate::spirv::builder::{FunctionBuilder, ModuleBuilder};
 use crate::spirv::error::BResult;
@@ -59,8 +56,8 @@ use super::psb::{k64, PsbMem};
 /// Where a function's table reads find the tables' words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableWords {
-    /// The stage's function-table snapshot, at the word offset the directory gives an id.
-    Snapshot,
+    /// The id is the device address of the table's words, read there.
+    Direct,
     /// The device address the directory's entry of an id holds, under
     /// `LoweringInputs::addressed_function_tables`.
     Addressed,
@@ -80,8 +77,8 @@ pub struct TableWord {
     pub id: ValueId,
     /// The `i32` word number.
     pub word: ValueId,
-    /// How the id is held and where the words are: a snapshot read is checked against its
-    /// record's count, an addressed read against its table's size word.
+    /// How the id is held and where the words are: each read is checked against its table's size
+    /// word.
     pub reads: TableReads,
 }
 
@@ -89,7 +86,7 @@ impl TableWord {
     /// The census name.
     pub fn name(&self) -> Cow<'static, str> {
         match self.reads.words {
-            TableWords::Snapshot => "access.function_table.word.snapshot".into(),
+            TableWords::Direct => "access.function_table.word.direct".into(),
             TableWords::Addressed => "access.function_table.word.addressed".into(),
         }
     }
@@ -103,7 +100,7 @@ impl TableWord {
     pub fn words(&self) -> u32 {
         let read = 64;
         match self.reads.words {
-            TableWords::Snapshot => read + 40,
+            TableWords::Direct => 120,
             TableWords::Addressed => read + 4 * handles::ENTRY_FIELD_WORDS + 160,
         }
     }
@@ -123,8 +120,6 @@ pub struct FunctionTables {
 /// The declared home of the tables' words.
 #[derive(Clone, Copy, Debug)]
 pub enum DeclaredWords {
-    /// The stage's function-table snapshot, a word view.
-    Snapshot(View),
     /// The directory itself, whose entries hold the tables' device addresses.
     Addressed(handles::Table),
 }
@@ -138,18 +133,9 @@ pub fn directory_symbol(stage: Stage) -> ResourceSlot {
     }
 }
 
-/// The binding symbol of the function-table snapshot of `stage`.
-pub fn snapshot_symbol(stage: Stage) -> ResourceSlot {
-    ResourceSlot {
-        stage,
-        kind: ResourceKind::Synthetic(SyntheticBinding::FunctionTableSnapshot),
-        index: 0,
-    }
-}
-
 /// Select the read of `inst` when it is a [`FunctionTable::Word`] call, `None` otherwise. The
-/// first plans the stage's directory and snapshot (two storage descriptors of the stage), or under
-/// `LoweringInputs::addressed_function_tables` its directory alone, and states
+/// first plans a direct read (no descriptor; the zero range for a null address), or under
+/// `LoweringInputs::addressed_function_tables` the stage's directory, and then states
 /// `RuntimeFact::FunctionTableRange`.
 pub fn select(cx: &mut SelectCx<'_>, inst: &Inst) -> Result<Option<TableWord>, Error> {
     let InstKind::Call(call) = &inst.kind else {
@@ -166,19 +152,21 @@ pub fn select(cx: &mut SelectCx<'_>, inst: &Inst) -> Result<Option<TableWord>, E
         return Err(cx.invariant("a table word read of another arity"));
     };
     let addressed = cx.inputs.addressed_function_tables;
-    let (words, storage_buffers) = match addressed {
-        true => (TableWords::Addressed, 1),
-        false => (TableWords::Snapshot, 2),
+    let words = match addressed {
+        true => TableWords::Addressed,
+        false => TableWords::Direct,
     };
     let reads = TableReads { words };
     if cx.families.access.function_tables.is_none() {
         cx.families.access.function_tables = Some(reads);
-        cx.descriptors = cx.descriptors.plus(&DescriptorCounts {
-            storage_buffers,
-            ..DescriptorCounts::default()
-        });
-        cx.facts
-            .insert(RuntimeFact::FunctionTableRange { addressed });
+        if addressed {
+            cx.descriptors = cx.descriptors.plus(&DescriptorCounts {
+                storage_buffers: 1,
+                ..DescriptorCounts::default()
+            });
+            cx.facts
+                .insert(RuntimeFact::FunctionTableRange { addressed });
+        }
     }
     let value = |v| {
         cx.values
@@ -196,6 +184,7 @@ pub fn select(cx: &mut SelectCx<'_>, inst: &Inst) -> Result<Option<TableWord>, E
 /// that call it.
 pub fn routine_words(tables: Option<TableReads>) -> impl Iterator<Item = (&'static str, u64)> {
     tables
+        .filter(|reads| reads.words == TableWords::Addressed)
         .map(|reads| {
             let words = handles::lookup_routine_words(lookup_form(reads));
             ("access.function_table.word", u64::from(words))
@@ -204,12 +193,9 @@ pub fn routine_words(tables: Option<TableReads>) -> impl Iterator<Item = (&'stat
 }
 
 /// The directory search's form for `reads`: an addressed read takes the entry's index, whose
-/// element and flags words hold the address; a snapshot read the element, its record's offset.
-fn lookup_form(reads: TableReads) -> handles::Lookup {
-    match reads.words {
-        TableWords::Addressed => handles::Lookup::Entry,
-        TableWords::Snapshot => handles::Lookup::Element,
-    }
+/// element and flags words hold the address. A direct read searches nothing.
+fn lookup_form(_reads: TableReads) -> handles::Lookup {
+    handles::Lookup::Entry
 }
 
 /// Declare the stage's function-table directory (an entry array), the module's search of it, and
@@ -219,34 +205,42 @@ pub fn declare(mb: &mut ModuleBuilder, plan: &Plan) -> BResult<Option<FunctionTa
     let Some(reads) = plan.families.access.function_tables else {
         return Ok(None);
     };
+    if reads.words == TableWords::Direct {
+        return Ok(None);
+    }
     let directory = handles::declare_table(mb, directory_symbol(plan.stage))?;
     let lookup = handles::define_lookup(mb, directory, lookup_form(reads))?;
-    if reads.words == TableWords::Addressed {
-        return Ok(Some(FunctionTables {
-            lookup,
-            words: DeclaredWords::Addressed(directory),
-        }));
-    }
-    let view = views::declare_at(mb, snapshot_symbol(plan.stage))?;
     Ok(Some(FunctionTables {
         lookup,
-        words: DeclaredWords::Snapshot(view),
+        words: DeclaredWords::Addressed(directory),
     }))
 }
 
-/// Emit read `s`, defining value `vid`: the id's record offset `e` in the directory, then, below the record's count `snapshot[e]`, the snapshot's word `e + 1 + w`, and 0 past it;
-/// or the address the id's directory entry holds, then its word `w` below the table's words (the
-/// size word's 2 more), and 0 past them or for the null address ([`addressed_word`]).
+/// Emit read `s`, defining value `vid`. Direct: the id is the table's device address, and word `w`
+/// is read there below the table's words ([`table_word`]), at the zero range for the null
+/// address. Addressed: the address the id's directory entry holds, then its word `w` below the
+/// table's words, and 0 past them or for the null address ([`addressed_word`]).
 pub fn emit(
     cx: &mut EmitCx<'_>,
     fb: &mut FunctionBuilder<'_>,
     vid: ValueId,
     s: &TableWord,
 ) -> BResult<()> {
+    let id = cx.operand(fb, s.id)?;
+    let word = cx.operand(fb, s.word)?;
+    if s.reads.words == TableWords::Direct {
+        let null = k64(fb, 0)?;
+        let live = fb.binary(BinOp::INotEqual, id, null)?;
+        let zero = cx.push_field(fb, PushField::ZeroAddress)?;
+        let zero = address_u64(fb, zero)?;
+        let at = fb.select(live, id, zero)?;
+        let w = table_word(fb, at, word)?;
+        cx.define(vid, w);
+        return Ok(());
+    }
     let Some(tables) = cx.decl.families.access.function_tables else {
         return Err(cx.fail("a table word read without its directory"));
     };
-    let id = cx.operand(fb, s.id)?;
     let u32_ty = fb.module().ty(SType::Int {
         width: 32,
         signed: false,
@@ -258,29 +252,52 @@ pub fn emit(
     let Some(element) = fb.call(tables.lookup, &[lo, hi])? else {
         return Err(cx.fail("a directory search without a result"));
     };
-    let word = cx.operand(fb, s.word)?;
-    let zero = k32(fb, 0)?;
-    let w = match tables.words {
-        DeclaredWords::Addressed(directory) => {
-            let Some(w) = addressed_word(fb, directory, element, word)? else {
-                return Err(cx.fail("an addressed table read without its merged word"));
-            };
-            w
-        }
-        DeclaredWords::Snapshot(view) => {
-            // The record's count, then its word `w` below it: every read stays in the record.
-            let count = views::read_word(fb, view, element)?;
-            let inside = fb.binary(BinOp::ULessThan, word, count)?;
-            let one = k32(fb, 1)?;
-            let first = fb.binary(BinOp::IAdd, element, one)?;
-            let at = fb.binary(BinOp::IAdd, first, word)?;
-            let at = fb.select(inside, at, zero)?;
-            let w = views::read_word(fb, view, at)?;
-            fb.select(inside, w, zero)?
-        }
+    let DeclaredWords::Addressed(directory) = tables.words;
+    let Some(w) = addressed_word(fb, directory, element, word)? else {
+        return Err(cx.fail("an addressed table read without its merged word"));
     };
     cx.define(vid, w);
     Ok(())
+}
+
+/// Word `word` of the table whose words lie at `address` (a `u64`): a header word, or an entry
+/// below the size word (word 1), and 0 past them, whose load takes word 0 instead, so no read
+/// leaves the table's words.
+fn table_word(
+    fb: &mut FunctionBuilder<'_>,
+    address: crate::spirv::ids::Value,
+    word: crate::spirv::ids::Value,
+) -> BResult<crate::spirv::ids::Value> {
+    let mut words = PsbMem::at(address).read_only(true);
+    let one = k32(fb, 1)?;
+    let two = k32(fb, 2)?;
+    let zero = k32(fb, 0)?;
+    let size = words.read(fb, one)?;
+    // A header word, or an entry below the size: `w - 2` wraps past every size for a header
+    // word, which the first compare takes.
+    let header = fb.binary(BinOp::ULessThan, word, two)?;
+    let entry = fb.binary(BinOp::ISub, word, two)?;
+    let below = fb.binary(BinOp::ULessThan, entry, size)?;
+    let inside = fb.binary(BinOp::LogicalOr, header, below)?;
+    let at = fb.select(inside, word, zero)?;
+    let w = words.read(fb, at)?;
+    fb.select(inside, w, zero)
+}
+
+/// The `u64` of a device address held as a `uvec2`, low word first (a pushed field's form).
+fn address_u64(
+    fb: &mut FunctionBuilder<'_>,
+    v: crate::spirv::ids::Value,
+) -> BResult<crate::spirv::ids::Value> {
+    let ty = fb.value_ty(v)?;
+    if matches!(fb.module().types().get(ty)?, SType::Int { width: 64, .. }) {
+        return Ok(v);
+    }
+    let u64_ty = fb.module().ty(SType::Int {
+        width: 64,
+        signed: false,
+    })?;
+    fb.convert(ConvOp::Bitcast, v, u64_ty)
 }
 
 /// The device address directory entry `entry` holds: its element word low, its flags word high.

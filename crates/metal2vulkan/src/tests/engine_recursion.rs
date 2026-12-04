@@ -39,7 +39,6 @@
 use crate::budget::{Budget, SPIRV_WORDS};
 use crate::error::{DescriptorError, Error, Limit};
 use crate::library::{FunctionConstantValues, Library};
-use crate::lower::access::function_table::{directory_symbol, snapshot_symbol};
 use crate::lower::select::LowerInputs;
 use crate::metal::PixelFormat;
 use crate::pipeline::compile::{compile_bitcode_linked, EntryRef, LinkedSource};
@@ -68,8 +67,6 @@ const BIG: &str = "big_kernel";
 const POINTER: &str = "k_pointer";
 /// The functions [`TABLE`]'s pipeline links, in its table's order.
 const SUMS: [&str; 3] = ["rec_sum", "rec_even", "rec_odd"];
-/// The table's id.
-const T: u64 = 0x10;
 
 /// The owned synthetic module.
 const MODULE: &str = r#"; Owned synthetic AIR, in the form Apple's compiler emits for the MSL
@@ -592,30 +589,17 @@ pub(super) fn buffer(slot: ResourceSlot, bytes: Vec<u8>) -> Buffer {
     }
 }
 
-/// Run `m` with one thread per entry of `depths` (buffer 2), `out_words` output words a thread
-/// (buffer 0), and, for a table kernel, `tables`: the directory's bytes and the snapshot of table
-/// [`T`], with [`T`]'s id at buffer 1. The words it writes.
-fn dispatch(
-    m: &TypedModule,
-    depths: &[u32],
-    out_words: usize,
-    tables: Option<&(Vec<u8>, Vec<u8>)>,
-) -> Vec<u32> {
+/// Run `m` with one thread per entry of `depths` (buffer 2) and `out_words` output words a thread
+/// (buffer 0). The words it writes.
+fn dispatch(m: &TypedModule, depths: &[u32], out_words: usize) -> Vec<u32> {
     let n = depths.len();
-    let mut buffers = vec![
+    let buffers = vec![
         buffer(slot(0), vec![0; n * out_words * 4]),
         buffer(
             slot(2),
             depths.iter().flat_map(|d| d.to_le_bytes()).collect(),
         ),
     ];
-    if let Some((directory, snapshot)) = tables {
-        buffers.extend([
-            buffer(slot(1), T.to_le_bytes().to_vec()),
-            buffer(directory_symbol(Stage::Kernel), directory.clone()),
-            buffer(snapshot_symbol(Stage::Kernel), snapshot.clone()),
-        ]);
-    }
     let res = Resources {
         buffers,
         push: vec![0; 128],
@@ -673,7 +657,7 @@ fn direct_recursion_makes_one_call_fewer_than_its_depth() {
         let m = typed(&bitcode, DIRECT, k, &p);
         let ds = depths(k);
         let want: Vec<u32> = ds.iter().map(|&d| sum(d, k)).collect();
-        assert_eq!(dispatch(&m, &ds, 1, None), want, "depth {k}: {ds:?}");
+        assert_eq!(dispatch(&m, &ds, 1), want, "depth {k}: {ds:?}");
     }
 }
 
@@ -719,7 +703,7 @@ fn depth_zero_is_depth_one() {
     let ds = depths(3);
     let one = typed(&bitcode, DIRECT, 1, &p);
     let zero = typed(&bitcode, DIRECT, 0, &p);
-    assert_eq!(dispatch(&zero, &ds, 1, None), dispatch(&one, &ds, 1, None));
+    assert_eq!(dispatch(&zero, &ds, 1), dispatch(&one, &ds, 1));
     // The kernel that recurses directly: a table read from memory is refused under the identity
     // domains (`IdentityCause::Descriptor`, its directory's binding).
     let key = |k| pipeline(&bitcode, DIRECT, k).0.key;
@@ -867,7 +851,7 @@ fn recursion_through_a_pointer_passed_as_a_value_makes_one_call_fewer_than_its_d
                 .1;
             let ds: Vec<u32> = (0..2 * k + 2).collect();
             let want: Vec<u32> = ds.iter().map(|&d| sum(d, k)).collect();
-            assert_eq!(dispatch(&m, &ds, 1, None), want, "{list:?} at depth {k}");
+            assert_eq!(dispatch(&m, &ds, 1), want, "{list:?} at depth {k}");
         }
     }
 }

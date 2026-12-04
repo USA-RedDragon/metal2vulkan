@@ -26,11 +26,11 @@ use metal2vulkan::library::{
 use metal2vulkan::metal::{DataType, PixelFormat};
 use metal2vulkan::pipeline::{
     ColorAttachmentDescriptor, ComputePipeline, ComputePipelineDescriptor,
-    ComputePipelineMetalInfo, FunctionDescriptor, GraphicsState, LoweringInputs, PipelineInterface,
-    PipelineLayout, PrecisionNote, Reconvergence, RenderPipeline, RenderPipelineDescriptor,
-    RuntimeDependency, SpecializationLayout, StageEntries, StageInputDescriptor, StageModule,
-    StageSource, StandaloneModule, TessellationDescriptor, TileRenderPipelineDescriptor,
-    VertexDescriptor, VertexInputState,
+    ComputePipelineMetalInfo, FunctionDescriptor, GraphicsState, LinkedFunctions, LoweringInputs,
+    PipelineInterface, PipelineLayout, PrecisionNote, Reconvergence, RenderPipeline,
+    RenderPipelineDescriptor, RuntimeDependency, SpecializationLayout, StageEntries,
+    StageInputDescriptor, StageModule, StageSource, StandaloneModule, TessellationDescriptor,
+    TileRenderPipelineDescriptor, VertexDescriptor, VertexInputState,
 };
 use metal2vulkan::repro::{shell_join, ReproBundle, ReproDevice};
 use metal2vulkan::{vk, Budget};
@@ -62,6 +62,8 @@ options:
                            place of --profile (a runtime's compile device)
   --function NAME          the kernel or vertex function (default: the library's only one)
   --fragment NAME          the fragment function of a render pipeline
+  --link NAME              a visible function of the input library the kernel links (repeatable):
+                           a function a visible-function reference or a function table calls
   --constant ID:TYPE:VALUE function-constant value (repeatable): ID is an index or a name, TYPE a
                            Metal data type (uint, float4, bool, half2, ...), VALUE comma-separated
                            components (decimal, true/false, or 0x raw bits)
@@ -126,6 +128,8 @@ struct Args {
     function: Option<String>,
     fragment: Option<String>,
     constants: Vec<(String, FunctionConstantValue)>,
+    /// `--link`: visible functions of the input library the kernel links.
+    link: Vec<String>,
     stage_input: Option<String>,
     vertex_descriptor: Option<String>,
     tessellation: Option<String>,
@@ -379,7 +383,17 @@ fn compile(args: &Args, device: &Device, library: &Library) -> Result<Compiled, 
                      --vertex-amplification-count)",
                 ));
             }
-            let kernel = with_constants(function, &constants);
+            let mut kernel = with_constants(function, &constants);
+            if !args.link.is_empty() {
+                let mut linked = LinkedFunctions::new();
+                for name in &args.link {
+                    let f = library.function(name).map_err(|e| {
+                        Failure::detailed(format!("no function {name} to link"), e.to_string())
+                    })?;
+                    linked = linked.with_function(f);
+                }
+                kernel = kernel.with_linked(linked);
+            }
             if args.color_formats.is_empty() {
                 let mut descriptor = ComputePipelineDescriptor::new(StageSource::Function(kernel));
                 descriptor.stage_input = match &args.stage_input {
@@ -866,6 +880,7 @@ fn parse_args(args: &[String]) -> Args {
                     .constants
                     .push(parse_constant(&constant).unwrap_or_else(|e| fail(&e)));
             }
+            "--link" => parsed.link.push(value()),
             "--stage-input" => parsed.stage_input = Some(value()),
             "--vertex-descriptor" => parsed.vertex_descriptor = Some(value()),
             "--tessellation" => parsed.tessellation = Some(value()),

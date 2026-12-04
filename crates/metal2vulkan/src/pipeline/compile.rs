@@ -1995,12 +1995,15 @@ pub(crate) fn linked_modules(
     let mut listed: Vec<LinkedKey<'_>> = Vec::new();
     let mut seen: BTreeSet<Box<[u8]>> = BTreeSet::new();
     let mut queue: VecDeque<Reach> = VecDeque::new();
-    let tables = abi.entries.iter().any(|e| {
-        abi.reaches_function_tables(e)
-            || e.params
-                .iter()
-                .any(|p| matches!(p.role, ParamRole::IntersectionTable(_)))
-    });
+    // A ray-generation function's tables are in its dispatch argument, which no layout describes:
+    // it calls through them all the same (`AirAbi::ray_generation`).
+    let tables = !abi.ray_generation.is_empty()
+        || abi.entries.iter().any(|e| {
+            abi.reaches_function_tables(e)
+                || e.params
+                    .iter()
+                    .any(|p| matches!(p.role, ParamRole::IntersectionTable(_)))
+        });
     if tables {
         for (at, h) in handles.iter().enumerate() {
             if h.is_some() {

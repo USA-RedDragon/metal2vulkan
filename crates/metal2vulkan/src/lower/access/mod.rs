@@ -1062,7 +1062,9 @@ fn place_zero_address(
         (own.iter()).any(|(s, l)| matches!(l, SlotLowering::Psb { .. }) && checked_read(s));
     // An intersection function table loaded from memory reads its words at the zero range where
     // its address is null (`lower::raytracing`'s `TableRef::Address`).
-    let tables = cx.families.raytracing.addressed_tables;
+    let tables = cx.families.raytracing.addressed_tables
+        || cx.families.access.function_tables.map(|r| r.words)
+            == Some(function_table::TableWords::Direct);
     match shared || pulled || cx.families.barrier.fence_word || tables {
         true => cx.push.insert(PushField::ZeroAddress),
         false => cx.push.remove(&PushField::ZeroAddress),

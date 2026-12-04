@@ -504,11 +504,14 @@ pub fn specialize_dynamic(
     let intersection_candidates = linked
         .iter()
         .any(|l| l.code.is_err() && l.functions.iter().any(|f| f.handle.is_some()));
+    // A ray-generation function's tables are in its dispatch argument, which no layout describes:
+    // it calls through them all the same (`AirAbi::ray_generation`).
+    let ray_generation = abi.ray_generation.iter().any(|r| r.func == ep.func);
     let (mut parts, mut stubs, linked_samplers, candidates) = link::link(
         module.into_parts(),
         abi,
         (linked, dynamic),
-        abi.reaches_function_tables(ep),
+        abi.reaches_function_tables(ep) || ray_generation,
         m,
     )?;
     fc::bind(
@@ -558,6 +561,7 @@ pub fn specialize_dynamic(
         req.call_stack_depth,
         m,
     )?;
+
     let groups = recursion
         .as_ref()
         .map(|r| r.groups().clone())
