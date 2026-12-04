@@ -38,6 +38,10 @@ Metal 3.1 headers on the Mac (macOS 26.4.1, Metal toolchain 32023.883):
    (it ships with the converter's runtime). Compiling sources with the Metal toolchain therefore
    cannot settle the order, and a raw-AIR override of a native function cannot take a `{i1, i1}`
    return. The order has to come from the converter's runtime or from running a game pipeline.
+   Rerun the check with `python3 docs/ray-tracing/check-any-hits.py DIR` over a directory of the
+   metallibs (Control's are the `rt_*` ones): it prints each distinct set of `ret` instructions of
+   the `*AnyHit` functions and how many functions have it; all 36 print
+   `ret { i1, i1 } { i1 true, i1 true }`.
 3. **The payload layout is not needed for linking.** The fat payload is `ptr addrspace(5)`: thread
    memory the caller and callee both address, so a linked call passes the pointer and each side's
    own loads and stores fix the layout. A layout only matters across a Vulkan stage boundary,
