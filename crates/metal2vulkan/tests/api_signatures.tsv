@@ -867,6 +867,7 @@ field	metal2vulkan-air::abi::AirAbi.language	pub language: Option<LanguageVersio
 field	metal2vulkan-air::abi::AirAbi.limits	pub limits: ModuleLimits
 field	metal2vulkan-air::abi::AirAbi.linkage_signature	pub linkage_signature: Option<LinkageSignature>
 field	metal2vulkan-air::abi::AirAbi.producer	pub producer: Option<DiagName>
+field	metal2vulkan-air::abi::AirAbi.ray_generation	pub ray_generation: Vec<EntryPoint>
 field	metal2vulkan-air::abi::AirAbi.static_samplers	pub static_samplers: Vec<StaticSampler>
 field	metal2vulkan-air::abi::AirAbi.structs	pub structs: Vec<StructInfo>
 field	metal2vulkan-air::abi::AirAbi.visible_function_refs	pub visible_function_refs: Vec<VisibleFunctionRef>

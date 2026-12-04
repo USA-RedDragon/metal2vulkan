@@ -2829,6 +2829,7 @@ fn pointee_size_and_layout_checks() {
         global_bindings: vec![],
         visible_function_refs: vec![],
         visible_functions: vec![],
+        ray_generation: Vec::new(),
         core_image_kernels: vec![],
         linkage_signature: None,
         structs: vec![StructInfo { members }],
@@ -3749,11 +3750,29 @@ fn visible_function_grammar_is_strict() {
             vec![node(b, &[F(f), N(outputs), N(inputs)])]
         })
     };
-    // A key the visible grammar does not define, a known role of another list, and a repeat.
+    // An input's `air.arg_unused` (the Metal shader converter's) is accepted, once.
+    with_input(&[I(0), S("air.visible_input"), S("air.arg_unused")])
+        .expect("an input's air.arg_unused");
     expect_abi(
-        with_input(&[I(0), S("air.visible_input"), S("air.arg_unused")]),
+        with_input(&[
+            I(0),
+            S("air.visible_input"),
+            S("air.arg_unused"),
+            S("air.arg_unused"),
+        ]),
+        AbiError::BadValue,
+    );
+    // A return value is no argument: it takes no `air.arg_unused`.
+    expect_abi(
+        visible_module(|b, f, _| {
+            let o = node(b, &[S("air.visible_output"), S("air.arg_unused")]);
+            let outputs = node(b, &[N(o)]);
+            let inputs = visible_inputs(b);
+            vec![node(b, &[F(f), N(outputs), N(inputs)])]
+        }),
         AbiError::UnknownKey,
     );
+    // A key the visible grammar does not define, a known role of another list, and a repeat.
     expect_abi(
         with_input(&[I(0), S("air.buffer"), S("air.arg_name"), S("x")]),
         AbiError::UnknownKey,

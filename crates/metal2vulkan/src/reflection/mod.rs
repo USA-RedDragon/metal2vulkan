@@ -152,7 +152,7 @@ pub(crate) fn function_reflection(
         })
     };
     crate::pipeline::compile::guarded(|| match f.source()? {
-        FunctionSource::Visible => Ok(FunctionReflection {
+        FunctionSource::Visible(_) => Ok(FunctionReflection {
             bindings: Vec::new(),
             user_annotation: None,
         }),

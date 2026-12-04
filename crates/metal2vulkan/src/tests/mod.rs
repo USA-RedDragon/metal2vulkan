@@ -137,6 +137,7 @@ mod engine_quad_loops;
 mod engine_quad_ops;
 mod engine_qualified_signature;
 mod engine_rate_map;
+mod engine_ray_generation;
 mod engine_ray_tracing;
 mod engine_read_through_constant;
 mod engine_reconvergence_together;

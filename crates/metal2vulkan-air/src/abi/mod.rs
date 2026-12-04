@@ -123,6 +123,12 @@ pub struct AirAbi {
     pub visible_function_refs: Vec<VisibleFunctionRef>,
     /// `!air.visible`: the functions this module exports to the Metal linker, in list order.
     pub visible_functions: Vec<VisibleFunction>,
+    /// The kernel entry of each visible function whose signature is the Metal shader converter's
+    /// ray-generation function ([`VisibleFunction::ray_generation_entry`]), in the order of
+    /// `visible_functions`. No list of the module names them, so a library does not offer them as
+    /// kernels; a compute pipeline asked for one compiles it (`air::canon::select` finds it after
+    /// the module's own entries).
+    pub ray_generation: Vec<EntryPoint>,
     /// `!air.ci`: the Core Image kernels this module exports, in list order.
     pub core_image_kernels: Vec<CoreImageKernel>,
     /// `!air.signature`: stitching or linked-constant signatures (how the module was produced;

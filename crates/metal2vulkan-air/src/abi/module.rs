@@ -42,6 +42,7 @@ enum Named {
     WorkingDirectory,
     RecordedSources,
     DebugCompileUnits,
+    FunctionGroups,
 }
 
 const NAMED: &[(&str, Named)] = &[
@@ -70,6 +71,7 @@ const NAMED: &[(&str, Named)] = &[
     ("llvm_utils.workingdir", Named::WorkingDirectory),
     ("llvm_utils.sources", Named::RecordedSources),
     ("llvm.dbg.cu", Named::DebugCompileUnits),
+    ("air.function_groups", Named::FunctionGroups),
 ];
 
 /// Decode every named list of `m`. Entries are decoded kernel, vertex, fragment, object, mesh,
@@ -108,6 +110,7 @@ pub(super) fn decode(
         global_bindings: Vec::new(),
         visible_function_refs: Vec::new(),
         visible_functions: Vec::new(),
+        ray_generation: Vec::new(),
         core_image_kernels: Vec::new(),
         linkage_signature: None,
         structs: Vec::new(),
@@ -194,6 +197,22 @@ pub(super) fn decode(
                     }
                 }
             }
+            // The function groups a module's indirect calls name (`[[function_groups(...)]]`):
+            // each `!{!"air.function_group", !"<name>"}`. A call site names the groups it may
+            // call (its own `!air.function_groups`); the module's list only declares them, and
+            // carries nothing the translation reads.
+            Named::FunctionGroups => {
+                let key = Some("air.function_groups");
+                for &id in ops {
+                    cx.meter.tick(1)?;
+                    let mut n = Ops::node(m, id, site.clone())?;
+                    if n.string(key)? != b"air.function_group" {
+                        return Err(site.err(AbiError::BadValue, key));
+                    }
+                    n.string(key)?;
+                    n.finish()?;
+                }
+            }
             Named::Kernel | Named::Vertex | Named::Fragment | Named::Object | Named::Mesh => {}
             Named::FunctionConstants => {
                 cx.meter.reserve(&mut abi.function_constants, ops.len())?;
@@ -252,8 +271,12 @@ pub(super) fn decode(
             Named::Visible => {
                 cx.meter.reserve(&mut abi.visible_functions, ops.len())?;
                 for &id in ops {
-                    abi.visible_functions
-                        .push(super::visible::function(m, id, cx.meter)?);
+                    let v = super::visible::function(m, id, cx.meter)?;
+                    if let Some(ep) = v.ray_generation_entry(m) {
+                        cx.meter.reserve(&mut abi.ray_generation, 1)?;
+                        abi.ray_generation.push(ep);
+                    }
+                    abi.visible_functions.push(v);
                 }
             }
             Named::CoreImage => {

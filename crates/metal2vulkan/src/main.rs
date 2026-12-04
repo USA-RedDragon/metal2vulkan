@@ -369,7 +369,9 @@ fn compile(args: &Args, device: &Device, library: &Library) -> Result<Compiled, 
     );
     let constants = constant_values(&args.constants);
     match stage {
-        FunctionStage::Kernel => {
+        // A visible function compiles as a kernel where it is a ray-generation function (the
+        // compile refuses any other one as no stage).
+        FunctionStage::Kernel | FunctionStage::Visible => {
             if render_options {
                 return Err(Failure::new(
                     "a kernel takes no render pipeline option (--fragment, --vertex-descriptor, \
@@ -492,7 +494,8 @@ fn compile(args: &Args, device: &Device, library: &Library) -> Result<Compiled, 
             })))
         }
         other => Err(Failure::new(format!(
-            "{} is a {other:?} function; the tool compiles kernels and render pipelines",
+            "{} is a {other:?} function; the tool compiles kernels, ray-generation functions \
+             and render pipelines",
             function.info().name
         ))),
     }

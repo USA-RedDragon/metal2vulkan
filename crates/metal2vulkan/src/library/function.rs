@@ -880,7 +880,9 @@ impl Function {
                     FunctionStage::Visible | FunctionStage::Exported | FunctionStage::Extern
                 ) =>
             {
-                FunctionSource::Visible
+                FunctionSource::Visible(
+                    (e.stage == FunctionStage::Visible).then_some((bitcode, e.name.as_ref())),
+                )
             }
             EntrySource::Metallib(tags) => FunctionSource::Metallib(Box::new(LibraryFunction {
                 name: &e.name,
@@ -909,7 +911,9 @@ impl Function {
                 bitcode,
                 index: *index,
             },
-            EntrySource::Visible { .. } => FunctionSource::Visible,
+            EntrySource::Visible { .. } => {
+                FunctionSource::Visible(Some((bitcode, e.name.as_ref())))
+            }
         })
     }
 }
@@ -922,8 +926,10 @@ pub(crate) enum FunctionSource<'a> {
     /// Entry `index` of a wrapper or raw module.
     Module { bitcode: &'a [u8], index: u32 },
     /// A visible function, a function a dynamic library exports, or a Core Image kernel
-    /// library's extern function: not a stage.
-    Visible,
+    /// library's extern function: not a stage. A visible function's own bitcode and name
+    /// (`None` for the others): a compute pipeline compiles it where it is a ray-generation
+    /// function (`AirAbi::ray_generation`), and refuses it as before otherwise.
+    Visible(Option<(&'a [u8], &'a str)>),
 }
 
 /// What a library says about one function without decoding its bitcode.

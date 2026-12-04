@@ -1374,9 +1374,10 @@ fn diag_name(module: &Module, f: FuncId) -> DiagName {
     DiagName::new(String::from_utf8_lossy(bytes))
 }
 
-/// The entry point named `entry`.
+/// The entry point named `entry`: one the module's lists name, else the kernel entry of a
+/// ray-generation visible function of that name (`AirAbi::ray_generation`).
 pub fn select<'a>(module: &Module, abi: &'a AirAbi, entry: &str) -> Result<&'a EntryPoint, Error> {
-    let mut found = abi.entries.iter().filter(|e| {
+    let mut found = abi.entries.iter().chain(&abi.ray_generation).filter(|e| {
         module
             .func(e.func)
             .and_then(|f| module.symbols().get(f.name))

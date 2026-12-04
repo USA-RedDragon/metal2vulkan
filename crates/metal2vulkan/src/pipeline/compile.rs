@@ -1713,25 +1713,47 @@ fn with_request_shared<'k, T>(
             inputs,
             shared,
         },
-        FunctionSource::Visible => {
-            let entries = f
-                .library_functions()
-                .filter(|i| {
-                    !matches!(
-                        i.stage,
-                        crate::library::FunctionStage::Visible
-                            | crate::library::FunctionStage::Exported
-                            | crate::library::FunctionStage::Extern
-                    )
-                })
-                .count();
-            return Err(Error::InvalidDescriptor(DescriptorError::EntryNotFound {
-                requested: DiagName::new(f.info().name),
-                available: u32::try_from(entries).unwrap_or(u32::MAX),
-            }));
-        }
+        FunctionSource::Visible(Some((bitcode, name))) => Request {
+            bitcode,
+            air_hash,
+            entry: EntryRef::Name(name),
+            container: None,
+            consts,
+            linked: &linked,
+            dynamic,
+            inputs,
+            shared,
+        },
+        FunctionSource::Visible(None) => return Err(not_a_stage(f)),
     };
-    g(&r)
+    let visible = matches!(source, FunctionSource::Visible(_));
+    // A visible function that is no ray-generation function is not a stage, as before.
+    g(&r).map_err(|e| match e {
+        Error::InvalidDescriptor(DescriptorError::EntryNotFound { .. }) if visible => {
+            not_a_stage(f)
+        }
+        e => e,
+    })
+}
+
+/// The refusal of a function that is not a stage: `EntryNotFound`, with the number of the library's
+/// functions that are, as for a module that does not declare the entry.
+fn not_a_stage(f: &Function) -> Error {
+    let entries = f
+        .library_functions()
+        .filter(|i| {
+            !matches!(
+                i.stage,
+                crate::library::FunctionStage::Visible
+                    | crate::library::FunctionStage::Exported
+                    | crate::library::FunctionStage::Extern
+            )
+        })
+        .count();
+    Error::InvalidDescriptor(DescriptorError::EntryNotFound {
+        requested: DiagName::new(f.info().name),
+        available: u32::try_from(entries).unwrap_or(u32::MAX),
+    })
 }
 
 /// Compile entry `entry` of one wrapped or raw bitcode module (`bitcode`), refusing a module
