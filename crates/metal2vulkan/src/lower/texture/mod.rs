@@ -110,7 +110,10 @@
 //! function observes it). `get_num_mip_levels` of a storage texture is the pushed count, 0 for a
 //! neutral; of a 1D texture or 1D texture array, sampled or storage, always 0 (Metal has no
 //! mipmapped 1D textures). Heap storage images take only the constant 0, and a texture atomic on a
-//! slot with level views is not implemented.
+//! slot with level views is not implemented. A heap storage element's level count is the level
+//! count of the sampled view at the same element of the set-1 sampled array (`HeapPlan::levels`):
+//! the group declares that sampled class beside its storage class, and a texture that has no
+//! sampled view answers 0. A heap texture atomic is an `R32ui` / `R32i` class of the group's shape.
 //!
 //! Under the identity domains the level views are no array of the slot's own: they are a run of
 //! the set-1 storage array, each element a single-level view of the bound texture's level, in
@@ -153,8 +156,8 @@
 //! specialization never runs it. The census counts its words under [`ABSENT_ARM`], so the
 //! output-size gate can except exactly them; nothing emitted changes.
 //!
-//! Not lowered yet (`Unsupported{Lowering(Texture), NotImplemented}`): reads, writes, and level
-//! counts of a heap storage image at a level other than the constant 0, and read offsets.
+//! Not lowered yet (`Unsupported{Lowering(Texture), NotImplemented}`): reads and writes of a heap
+//! storage image at a level other than the constant 0, and read offsets.
 
 mod absent;
 mod alpha;
@@ -967,6 +970,15 @@ pub fn declare(
             mb.volatile(g)?;
         }
         d.heap.insert(class, g);
+    }
+    // And the sampled class of each storage group whose level count is queried.
+    for h in plan.families.texture.heap.values() {
+        let Some((class, decl)) = h.levels else {
+            continue;
+        };
+        if let std::collections::btree_map::Entry::Vacant(e) = d.heap.entry(class) {
+            e.insert(heap_array(mb, plan.stage, class, decl)?);
+        }
     }
     // The texture buffers held as words: the unsigned integer texel-buffer arrays and the
     // routines. Their storage accesses take the function's coherence, and are volatile where a
@@ -2382,7 +2394,11 @@ fn select_query(
         // A storage image's level count is not queryable (VUID-StandaloneSpirv-
         // OpImageQuerySizeLod-04659): the binder pushes the bound texture's. A heap element has no
         // slot to push it for.
-        Query::NumMipLevels if storage && image.heap() => return Err(refuse()),
+        // A heap element's storage view holds one level too: its count is the sampled view's at
+        // the same element (`HeapPlan::levels`).
+        Query::NumMipLevels if storage && image.heap() && shape.dim == ImageDim::Buffer => {
+            return Err(refuse())
+        }
         Query::NumMipLevels if storage => {
             mark(cx, image, |u| u.levels = true);
             QueryKind::Levels

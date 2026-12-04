@@ -625,6 +625,27 @@ pub(crate) fn heap_element(
     heap_element_of(cx, fb, declared, handle)
 }
 
+/// The pointer to the element of heap handle `handle` in the array of heap group `group`'s class,
+/// and the group's declaration: a texture atomic's image.
+pub(crate) fn heap_element_pointer(
+    cx: &mut EmitCx<'_>,
+    fb: &mut FunctionBuilder<'_>,
+    group: u32,
+    handle: ValueId,
+) -> BResult<(ImageDecl, SValue)> {
+    let h = cx.plan.families.texture.heap.get(&group);
+    let Some((class, decl)) = h.and_then(|h| h.class.zip(h.decl)) else {
+        return Err(cx.fail(format!("heap group {group} is not declared")));
+    };
+    let Some(g) = cx.decl.families.texture.heap.get(&class).copied() else {
+        return Err(cx.fail(format!("heap class {class:?} is not declared")));
+    };
+    let base = fb.module().global_value(g)?;
+    let h = cx.operand(fb, handle)?;
+    let element = heap_element_index(cx, fb, h)?;
+    Ok((decl, fb.access_chain_non_uniform(base, element)?))
+}
+
 /// The element of heap handle `handle` in the array of heap class `class`, declared `decl`.
 fn heap_element_of(
     cx: &mut EmitCx<'_>,
@@ -2361,16 +2382,25 @@ fn query_value(
         QueryKind::Levels => {
             // A storage image's level count is the binder's.
             let n = match storage {
-                true => {
-                    let ImageRef::Slot(index) = q.image else {
-                        return Err(cx.fail("a heap storage image's level count"));
-                    };
-                    let Some(slot) = cx.plan.families.texture.slots.get(&index).map(|s| s.slot)
-                    else {
-                        return Err(cx.fail(format!("texture slot {index} is not planned")));
-                    };
-                    cx.push_field(fb, crate::pipeline::sym::PushField::TextureLevels(slot))?
-                }
+                true => match q.image {
+                    ImageRef::Slot(index) => {
+                        let Some(slot) = cx.plan.families.texture.slots.get(&index).map(|s| s.slot)
+                        else {
+                            return Err(cx.fail(format!("texture slot {index} is not planned")));
+                        };
+                        cx.push_field(fb, crate::pipeline::sym::PushField::TextureLevels(slot))?
+                    }
+                    // A heap element's storage view holds one level: the count is that of the
+                    // sampled view at the same element.
+                    ImageRef::Heap { group, handle } => {
+                        let planned = cx.plan.families.texture.heap.get(&group);
+                        let Some(levels) = planned.and_then(|h| h.levels) else {
+                            return Err(cx.fail("a heap storage image's level count is unplanned"));
+                        };
+                        let element = heap_element_of(cx, fb, levels, handle)?;
+                        fb.query(ImageQuery::Levels, element.img)?
+                    }
+                },
                 false => fb.query(ImageQuery::Levels, img)?,
             };
             match volume {
