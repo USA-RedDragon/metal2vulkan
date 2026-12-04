@@ -72,6 +72,7 @@ mod imported_aliases;
 mod in_place_views;
 mod indirect;
 mod interpolation;
+mod interpolation_exact;
 mod kept;
 mod kept_libraries;
 mod kernel_map;
