@@ -19,6 +19,46 @@ is plausibly `(accept, continue_search)`; the corpus body is `ret {true, true}`.
 confirmed the order against Metal; it is the first thing to measure or find in the converter's
 documentation before building.
 
+## Findings from the Mac and the corpus (2026-12-04): the premise of A is wrong for Control
+
+Read from `rt_reflection.0001` (raygen, closest-hit, miss and any-hit of one pipeline) and from the
+Metal 3.1 headers on the Mac (macOS 26.4.1, Metal toolchain 32023.883):
+
+1. **Raygen traces with the native intersector.** `reflectionRayGeneration` calls
+   `air.intersect.instancing.triangle_data.world_space_data` with an acceleration structure and an
+   `intersection_function_table`, then reaches closest-hit and miss through
+   `air.get_function_pointer_visible_function_table(VFT, handle)` and an indirect call (the
+   `IRDispatchRaysArgument` struct holds the VFT and the IFT). So raygen, closest-hit and miss are
+   plain visible functions linked into the caller, and traversal is the ray-query lowering that
+   already exists. They need no Vulkan ray-tracing stage and no SBT. Only the any-hit function is
+   called from inside traversal.
+2. **Native Metal cannot define the any-hit result.** A native triangle intersection function
+   returns one `bool` (the header has no `{accept, continue}` pair for triangles), so `{i1, i1}`
+   is the converter's own ABI, called by a shim intersection function that is not in the corpus
+   (it ships with the converter's runtime). Compiling sources with the Metal toolchain therefore
+   cannot settle the order, and a raw-AIR override of a native function cannot take a `{i1, i1}`
+   return. The order has to come from the converter's runtime or from running a game pipeline.
+3. **The payload layout is not needed for linking.** The fat payload is `ptr addrspace(5)`: thread
+   memory the caller and callee both address, so a linked call passes the pointer and each side's
+   own loads and stores fix the layout. A layout only matters across a Vulkan stage boundary,
+   which route C below avoids.
+
+**Route C (recommended, replaces A for the corpus).** Compile the raygen as a kernel-role entry
+(`RayStage::Raygen` only picks the entry, no `RayGenerationKHR`), link closest-hit and miss as
+visible functions through the existing function-table mechanism, keep `air.intersect` on ray
+query, and lower the any-hit as the candidate handler in the traversal loop (route B): call it for
+each non-opaque triangle candidate, `OpRayQueryConfirmIntersectionKHR` where it accepts, end
+traversal (`OpRayQueryTerminateKHR`) where it says stop. Runtime: a per-geometry intersection
+table offset (the doc above), the dispatch kernel the converter provides replaced by the
+consumer's own raygen dispatch, and no SBT. A (a real pipeline) stays open for programs that
+Metal itself cannot run as one kernel; none is in the corpus.
+
+The any-hit order remains unknown. Candidates: `(accept, continue)` (the corpus bodies return
+`{true, true}`, the only combination that changes nothing, which fits either order) or
+`(continue, accept)`. The `{true, true}` bodies mean 36 of 36 any-hit functions in Control are
+insensitive to the order, so route C can translate them correctly under either reading; the order
+matters for other titles and needs the converter's runtime to settle.
+
 ## Two ways to lower
 
 **A. Ray-tracing pipeline (what is asked).** Each visible function becomes one stage of a
