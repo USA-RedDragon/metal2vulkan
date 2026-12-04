@@ -891,6 +891,8 @@ pub enum RayQueryInst {
     Convert { address: Value },
     /// `OpRayQueryConfirmIntersectionKHR`: commit the current (triangle) candidate.
     Confirm { query: Value },
+    /// `OpRayQueryTerminateKHR`: end traversal, the committed intersection kept.
+    Terminate { query: Value },
     /// `OpRayQueryGetIntersection*KHR` of the committed (`committed`) or the candidate
     /// intersection, whose `Intersection` operand is the `u32` constant `which` (1 or 0).
     Get {
@@ -924,6 +926,7 @@ impl RayQueryInst {
             }
             RayQueryInst::Proceed { query }
             | RayQueryInst::Confirm { query }
+            | RayQueryInst::Terminate { query }
             | RayQueryInst::Get { query, .. } => f(*query),
             RayQueryInst::Convert { address } => f(*address),
         }
@@ -950,6 +953,7 @@ impl RayQueryInst {
             }
             RayQueryInst::Proceed { query }
             | RayQueryInst::Confirm { query }
+            | RayQueryInst::Terminate { query }
             | RayQueryInst::Get { query, .. } => f(query),
             RayQueryInst::Convert { address } => f(address),
         }
@@ -962,6 +966,7 @@ impl RayQueryInst {
             RayQueryInst::Initialize { .. }
             | RayQueryInst::Proceed { .. }
             | RayQueryInst::Confirm { .. }
+            | RayQueryInst::Terminate { .. }
             | RayQueryInst::Convert { .. } => {}
         }
     }
@@ -974,6 +979,7 @@ impl RayQueryInst {
             RayQueryInst::Proceed { .. } => Op::RayQueryProceedKHR,
             RayQueryInst::Convert { .. } => Op::ConvertUToAccelerationStructureKHR,
             RayQueryInst::Confirm { .. } => Op::RayQueryConfirmIntersectionKHR,
+            RayQueryInst::Terminate { .. } => Op::RayQueryTerminateKHR,
             RayQueryInst::Get { value, .. } => value.to_spirv(),
         }
     }

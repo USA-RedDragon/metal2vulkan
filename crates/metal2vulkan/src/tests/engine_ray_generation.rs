@@ -7,7 +7,14 @@
 //! A ray-generation function calls its closest-hit and miss functions through the visible function
 //! table its dispatch argument holds, at the table's device address (`docs/RESOURCE-ID.md`): the
 //! call is a switch over the linked functions of the call's type, by the entry's handle word
-//! (`access::function_table`'s direct read). The CPU interpreter runs one. No GPU is used;
+//! (`access::function_table`'s direct read). The CPU interpreter runs one.
+//!
+//! Its intersection function table may hold the converter's any-hit functions, which return
+//! `{i1, i1}` in an order of accept and continue that is not known: one that returns the constant
+//! `{true, true}` commits the candidate, one that returns `{false, false}` ends the search
+//! (`OpRayQueryTerminateKHR`), and any other result is refused naming the unknown order
+//! (`air::canon::any_hit`). The interpreter traces no ray, so those are compiled and validated
+//! here, and run on a device by the measurement plan. No GPU is used;
 //! `llvm-as` assembles the modules, and without it the tests skip visibly.
 
 use std::path::Path;
@@ -310,4 +317,186 @@ fn a_ray_generation_function_calls_through_its_dispatch_table() {
     assert_eq!(run_with(TABLE), want);
     // The null table: no entry, so no call, and the output as it was.
     assert_eq!(run_with(0), vec![0xA5A5_A5A5; N as usize]);
+}
+
+/// A ray-generation function that traces one ray per thread through the acceleration structure
+/// and the intersection function table its dispatch argument holds (bytes 0 and 8), storing the
+/// intersection's type at `out[t]`, `out` at byte 16.
+const TRACER: &str = r#"define void @tracer(ptr addrspace(2) %0, ptr addrspace(2) %1, ptr addrspace(2) %2, ptr addrspace(2) %3, ptr addrspace(2) %4, <3 x i32> %5) {
+  %as = load ptr addrspace(1), ptr addrspace(2) %4, align 8
+  %tp = getelementptr i8, ptr addrspace(2) %4, i64 8
+  %ift = load ptr addrspace(1), ptr addrspace(2) %tp, align 8
+  %op = getelementptr i8, ptr addrspace(2) %4, i64 16
+  %out = load ptr addrspace(1), ptr addrspace(2) %op, align 8
+  %t = extractelement <3 x i32> %5, i64 0
+  %x = uitofp i32 %t to float
+  %o = insertelement <3 x float> <float 0.0, float 0.0, float -1.0>, float %x, i64 0
+  %r = call { i32, float, i32, i32, ptr addrspace(1), i32, i32, <2 x float>, i1, <3 x float>, <3 x float>, <3 x float>, <3 x float>, <3 x float>, <3 x float>, <3 x float>, <3 x float> } @air.intersect.instancing.triangle_data.world_space_data(<3 x float> %o, <3 x float> <float 0.0, float 0.0, float 1.0>, float 0.0, float 100.0, ptr addrspace(1) %as, i32 255, ptr addrspace(1) %ift, ptr null, i64 0, i32 0, i32 0, i32 0, i32 0, i32 0, i32 3, i32 -1, i32 -1, i32 0, i1 false, i1 false)
+  %ty = extractvalue { i32, float, i32, i32, ptr addrspace(1), i32, i32, <2 x float>, i1, <3 x float>, <3 x float>, <3 x float>, <3 x float>, <3 x float>, <3 x float>, <3 x float>, <3 x float> } %r, 0
+  %p = getelementptr i32, ptr addrspace(1) %out, i32 %t
+  store i32 %ty, ptr addrspace(1) %p, align 4
+  ret void
+}
+declare { i32, float, i32, i32, ptr addrspace(1), i32, i32, <2 x float>, i1, <3 x float>, <3 x float>, <3 x float>, <3 x float>, <3 x float>, <3 x float>, <3 x float>, <3 x float> } @air.intersect.instancing.triangle_data.world_space_data(<3 x float>, <3 x float>, float, float, ptr addrspace(1), i32, ptr addrspace(1), ptr, i64, i32, i32, i32, i32, i32, i32, i32, i32, i32, i1, i1)
+!air.visible = !{!0}
+!air.version = !{!8}
+!air.language_version = !{!9}
+!0 = !{ptr @tracer, !1, !2}
+!1 = !{}
+!2 = !{!3, !4, !5, !6, !7, !11}
+!3 = !{i32 0, !"air.visible_input", !"air.arg_name", !"g"}
+!4 = !{i32 1, !"air.visible_input", !"air.arg_name", !"l"}
+!5 = !{i32 2, !"air.visible_input", !"air.arg_name", !"r"}
+!6 = !{i32 3, !"air.visible_input", !"air.arg_name", !"s"}
+!7 = !{i32 4, !"air.visible_input", !"air.arg_name", !"mtl_dispatch_rays_argument", !"air.arg_unused"}
+!11 = !{i32 5, !"air.visible_input", !"air.arg_name", !"mtl_ray_index"}
+!8 = !{i32 2, i32 6, i32 0}
+!9 = !{!"Metal", i32 3, i32 1, i32 0}
+"#;
+
+/// Any-hit functions of the converter's return type: each result the rule names, and a computed
+/// one.
+const ANY_HITS: &str = r#"define { i1, i1 } @ah_accept(i32 %x) {
+  ret { i1, i1 } { i1 true, i1 true }
+}
+define { i1, i1 } @ah_end(i32 %x) {
+  ret { i1, i1 } { i1 false, i1 false }
+}
+define { i1, i1 } @ah_mixed(i32 %x) {
+  ret { i1, i1 } { i1 true, i1 false }
+}
+define { i1, i1 } @ah_computed(i32 %x) {
+  %b = icmp ne i32 %x, 0
+  %r = insertvalue { i1, i1 } { i1 true, i1 true }, i1 %b, 0
+  ret { i1, i1 } %r
+}
+!air.visible = !{!0, !4, !5, !6}
+!air.version = !{!8}
+!air.language_version = !{!9}
+!0 = !{ptr @ah_accept, !10, !2}
+!4 = !{ptr @ah_end, !10, !2}
+!5 = !{ptr @ah_mixed, !10, !2}
+!6 = !{ptr @ah_computed, !10, !2}
+!10 = !{!12}
+!12 = !{!"air.visible_output"}
+!2 = !{!3}
+!3 = !{i32 0, !"air.visible_input", !"air.arg_name", !"x"}
+!8 = !{i32 2, i32 6, i32 0}
+!9 = !{!"Metal", i32 3, i32 1, i32 0}
+"#;
+
+/// [`TRACER`] compiled on every committed profile that traces rays, with the any-hit functions
+/// `names` of [`ANY_HITS`] linked: each profile's stem and its result.
+fn traced(names: &[&str]) -> Option<Vec<(String, Result<Vec<u32>, Error>)>> {
+    let (Some(tracer), Some(any_hits)) = (assemble("tracer", TRACER), assemble("ah", ANY_HITS))
+    else {
+        return None;
+    };
+    let none = FunctionConstantValues::defaults();
+    let sources: Vec<LinkedSource<'_>> = names
+        .iter()
+        .map(|name| LinkedSource::new(name, &any_hits, &none))
+        .collect();
+    let mut out = Vec::new();
+    for (stem, p) in crate::spirv::testing::committed_profiles().expect("profiles") {
+        let enabled = &p.fields().enabled.features;
+        let traces = [
+            crate::device::requirements::VkFeature::RayQuery,
+            crate::device::requirements::VkFeature::AccelerationStructure,
+            crate::device::requirements::VkFeature::BufferDeviceAddress,
+        ]
+        .iter()
+        .all(|f| enabled.contains(f));
+        if !traces {
+            continue;
+        }
+        let r = crate::pipeline::compile::compile_bitcode_linked(
+            &tracer,
+            crate::pipeline::compile::EntryRef::Name("tracer"),
+            (&none, &sources),
+            &p,
+            &LowerInputs::new(),
+            &mut crate::pipeline::testing::meter(),
+            crate::budget::SPIRV_WORDS,
+        )
+        .map(|a| {
+            let (_, words) =
+                link_and_validate(&a, &p).unwrap_or_else(|e| panic!("{stem}: L3: {e}"));
+            words
+        });
+        out.push((stem, r));
+    }
+    assert!(!out.is_empty(), "no committed profile traces rays");
+    Some(out)
+}
+
+/// Whether module `words` holds an instruction of opcode `op`.
+fn holds(words: &[u32], op: u32) -> bool {
+    // The header is five words; each instruction's first word is its count and opcode.
+    let mut at = 5;
+    while let Some(&w) = words.get(at) {
+        if w & 0xffff == op {
+            return true;
+        }
+        at += (w >> 16).max(1) as usize;
+    }
+    false
+}
+
+/// `OpRayQueryTerminateKHR`.
+const TERMINATE: u32 = 4474;
+
+/// An any-hit function that returns the constant `{true, true}` (accept, continue), or
+/// `{false, false}` (reject, end), means the same under either order of the pair: a table that may
+/// hold them translates on every profile that traces rays and passes L3, and only the second
+/// ends the search (`OpRayQueryTerminateKHR`).
+#[test]
+fn constant_any_hit_results_either_order_reads_alike_translate() {
+    let Some(both) = traced(&["ah_accept", "ah_end"]) else {
+        return;
+    };
+    for (stem, r) in both {
+        let words = r.unwrap_or_else(|e| panic!("{stem}: {e}"));
+        assert!(holds(&words, TERMINATE), "{stem}: no terminate");
+    }
+    let Some(accept) = traced(&["ah_accept"]) else {
+        return;
+    };
+    for (stem, r) in accept {
+        let words = r.unwrap_or_else(|e| panic!("{stem}: {e}"));
+        assert!(
+            !holds(&words, TERMINATE),
+            "{stem}: a terminate with nothing to end"
+        );
+    }
+}
+
+/// Any other any-hit result, a constant whose meaning the order decides (`{true, false}`) or a
+/// computed one, is refused as an intersection function table, not implemented, naming the
+/// function and the unknown order: never translated under a guessed order.
+#[test]
+fn an_any_hit_result_the_order_decides_is_refused() {
+    for name in ["ah_mixed", "ah_computed"] {
+        let Some(results) = traced(&["ah_accept", name]) else {
+            return;
+        };
+        for (stem, r) in results {
+            match r {
+                Err(Error::Unsupported(u)) => {
+                    assert_eq!(u.feature, crate::error::Feature::IntersectionFunctionTable);
+                    let named = u
+                        .symbol
+                        .as_ref()
+                        .map(ToString::to_string)
+                        .unwrap_or_default();
+                    assert!(named.contains(name), "{stem}: {named}");
+                    assert!(
+                        named.contains("order of accept and continue is not known"),
+                        "{stem}: {named}"
+                    );
+                }
+                other => panic!("{stem}: {name}: {:?}", other.map(|_| ())),
+            }
+        }
+    }
 }

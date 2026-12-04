@@ -105,6 +105,7 @@
 
 mod adapt;
 mod aggregates;
+pub mod any_hit;
 mod async_copy;
 mod block_read;
 mod byval;
@@ -280,6 +281,10 @@ pub struct Entry {
     /// intersection function does not decode (`!air.intersection` is not read), so a decoded
     /// module's are visible functions, which an intersection function table cannot hold.
     pub intersection_candidates: bool,
+    /// The any-hit functions among the stage's table candidates, by handle word
+    /// ([`any_hit::AnyHit`]): an intersect call through a table commits or ends the search by
+    /// them.
+    pub any_hit: any_hit::AnyHit,
     /// Whether the module declares function constants (`air.function_constants`). Metal lays
     /// out the threadgroup objects of the specialized function, whose references a constant may
     /// remove, so an integer threadgroup address is not translated in such a module.
@@ -514,6 +519,7 @@ pub fn specialize_dynamic(
         abi.reaches_function_tables(ep) || ray_generation,
         m,
     )?;
+    let any_hit = any_hit::classify(&parts, &candidates);
     fc::bind(
         &parts.types,
         &mut parts.consts,
@@ -923,6 +929,7 @@ pub fn specialize_dynamic(
         linked_sampler_groups,
         unnumbered_linked_samplers,
         intersection_candidates,
+        any_hit,
         function_constants: !abi.function_constants.is_empty(),
         undefined_reads: undefined_reads.into_iter().collect(),
         function_tables,

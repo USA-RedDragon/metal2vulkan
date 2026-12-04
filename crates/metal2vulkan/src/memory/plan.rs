@@ -2273,7 +2273,12 @@ impl Planner<'_> {
                         _ => return Err(Unsupported::not_implemented(Feature::MeshShading).into()),
                     }
                 }
-                (_, space @ (AddrSpace::ObjectData | AddrSpace::MeshOutput)) => {
+                // A pointer into an intersection function's ray payload: no access through it is
+                // lowered, as before the space was decoded.
+                (
+                    _,
+                    space @ (AddrSpace::ObjectData | AddrSpace::MeshOutput | AddrSpace::RayData),
+                ) => {
                     return Err(
                         Unsupported::not_implemented(Feature::AddressSpace(space.raw())).into(),
                     )

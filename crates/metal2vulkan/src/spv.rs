@@ -629,7 +629,6 @@ pub enum Op {
     CompositeConstructReplicateEXT = 4463,
     TypeRayQueryKHR = 4472,
     RayQueryInitializeKHR = 4473,
-    #[cfg(test)]
     RayQueryTerminateKHR = 4474,
     #[cfg(test)]
     RayQueryGenerateIntersectionKHR = 4475,
@@ -2118,7 +2117,6 @@ impl std::fmt::Debug for Op {
             Self::CompositeConstructReplicateEXT => "CompositeConstructReplicateEXT",
             Self::TypeRayQueryKHR => "TypeRayQueryKHR",
             Self::RayQueryInitializeKHR => "RayQueryInitializeKHR",
-            #[cfg(test)]
             Self::RayQueryTerminateKHR => "RayQueryTerminateKHR",
             #[cfg(test)]
             Self::RayQueryGenerateIntersectionKHR => "RayQueryGenerateIntersectionKHR",
@@ -3809,7 +3807,6 @@ impl Op {
             4463 => Self::CompositeConstructReplicateEXT,
             4472 => Self::TypeRayQueryKHR,
             4473 => Self::RayQueryInitializeKHR,
-            #[cfg(test)]
             4474 => Self::RayQueryTerminateKHR,
             #[cfg(test)]
             4475 => Self::RayQueryGenerateIntersectionKHR,

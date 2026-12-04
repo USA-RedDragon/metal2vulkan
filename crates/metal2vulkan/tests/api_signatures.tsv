@@ -818,6 +818,7 @@ field	metal2vulkan-air::DynamicLinks.unloaded	pub unloaded: Option<Error>
 field	metal2vulkan-air::DynamicModule.code	pub code: Result<LinkedCode, Error>
 field	metal2vulkan-air::DynamicModule.install_name	pub install_name: Box<[u8]>
 field	metal2vulkan-air::Entry.absent_handles	pub absent_handles: Vec<ParamBinding>
+field	metal2vulkan-air::Entry.any_hit	pub any_hit: any_hit::AnyHit
 field	metal2vulkan-air::Entry.call_stack	pub call_stack: Option<CallStack>
 field	metal2vulkan-air::Entry.cfg	pub cfg: Cfg<BlockId>
 field	metal2vulkan-air::Entry.compile	pub compile: CompileOptions
@@ -8301,6 +8302,7 @@ variant	metal2vulkan-air::ir::AddrSpace::Device	Device = 1
 variant	metal2vulkan-air::ir::AddrSpace::Generic	Generic = 8
 variant	metal2vulkan-air::ir::AddrSpace::MeshOutput	MeshOutput = 7
 variant	metal2vulkan-air::ir::AddrSpace::ObjectData	ObjectData = 6
+variant	metal2vulkan-air::ir::AddrSpace::RayData	RayData = 5
 variant	metal2vulkan-air::ir::AddrSpace::Thread	Thread = 0
 variant	metal2vulkan-air::ir::AddrSpace::Threadgroup	Threadgroup = 3
 variant	metal2vulkan-air::ir::AddrSpace::ThreadgroupImageblock	ThreadgroupImageblock = 4

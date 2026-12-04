@@ -176,6 +176,9 @@ pub struct IntersectPlan {
     pub record: DemoteTy,
     /// The intersection function table it reads, or `None` for the null table.
     pub table: Option<TableRef>,
+    /// The any-hit functions its table may hold, by handle word: those that accept and continue,
+    /// and those that reject and end the search (`air::canon::any_hit`). Empty for the null table.
+    pub any_hit: AnyHitWords,
     /// A multi-level intersector's instance-id stores, `None` for any other.
     pub levels: Option<Box<LevelIds>>,
 }
@@ -188,6 +191,15 @@ pub enum StructureRef {
     /// A structure loaded from memory: its device address (`docs/RESOURCE-ID.md`), the `uvec2`
     /// value of the load (`access::handle::STRUCTURE_ADDRESS`), converted to the structure.
     Address(ValueId),
+}
+
+/// The handle words of the any-hit functions an intersect call's table may hold.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AnyHitWords {
+    /// Those whose result is the constant `{true, true}`: the candidate is committed.
+    pub accept: Vec<u32>,
+    /// Those whose result is the constant `{false, false}`: the search ends.
+    pub end: Vec<u32>,
 }
 
 /// Where an intersect call's intersection function table comes from.
@@ -1314,6 +1326,29 @@ fn intersect(
         },
         None => return Err(invariant("an intersect call without its table")),
     };
+    // The any-hit functions the table may hold: a result whose order of accept and continue
+    // decides it is refused, never guessed (`air::canon::any_hit`).
+    let any_hit = match table {
+        None => AnyHitWords::default(),
+        Some(_) => {
+            let a = &cx.entry.any_hit;
+            if let Some(name) = &a.unknown {
+                return Err(
+                    Unsupported::not_implemented(Feature::IntersectionFunctionTable)
+                        .naming(crate::error::DiagName::new(format!(
+                            "any-hit function {name}: its {{i1, i1}} result is not the constant \
+                             {{true, true}} or {{false, false}}, and the Metal shader \
+                             converter's order of accept and continue is not known"
+                        )))
+                        .into(),
+                );
+            }
+            AnyHitWords {
+                accept: a.accept.iter().copied().collect(),
+                end: a.end.iter().copied().collect(),
+            }
+        }
+    };
     // The structure: an entry argument whose level the tags name, or one loaded from memory, an
     // instance structure (an address names no level; a Vulkan top-level structure is the only
     // kind an instanced intersector traverses).
@@ -1387,6 +1422,7 @@ fn intersect(
     cx.precision.insert(PrecisionNote::DeviceRayIntersection);
     Ok(RayTracingStrategy::Intersect(Box::new(IntersectPlan {
         structure,
+        any_hit,
         tags: t,
         record,
         table,

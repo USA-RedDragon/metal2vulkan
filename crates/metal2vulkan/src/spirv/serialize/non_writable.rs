@@ -166,7 +166,8 @@ fn memory_write(inst: &Inst) -> Option<Write> {
         Inst::RayQuery(
             RayQueryInst::Initialize { query, .. }
             | RayQueryInst::Proceed { query }
-            | RayQueryInst::Confirm { query },
+            | RayQueryInst::Confirm { query }
+            | RayQueryInst::Terminate { query },
         ) => Some(Write::Pointer(*query)),
         Inst::RayQuery(RayQueryInst::Get { .. } | RayQueryInst::Convert { .. }) => None,
         Inst::Load { .. }

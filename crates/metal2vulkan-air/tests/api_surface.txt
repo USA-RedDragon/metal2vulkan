@@ -131,6 +131,7 @@ canon LinkedName use(link::LinkedName)
 canon LinkedSamplerGroup struct(E)
 canon Lockstep struct(E)
 canon SpecRequest struct(E)
+canon any_hit mod
 canon constants_read use(reads::constants_read)
 canon discard_sink mod
 canon function_table mod
@@ -142,6 +143,7 @@ canon specialize fn
 canon specialize_dynamic fn
 canon specialize_linked fn
 canon static_values fn
+canon::any_hit AnyHit struct(E)
 canon::discard_sink Facts struct(O)
 canon::discard_sink Placement enum(E)
 canon::discard_sink is_non_quad fn

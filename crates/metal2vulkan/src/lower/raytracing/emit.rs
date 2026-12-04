@@ -359,6 +359,7 @@ fn intersect(
         }
         None => None,
     };
+    let (accept, end) = (p.any_hit.accept.clone(), p.any_hit.end.clone());
     let (flags, cull_all, ccw) = flags(fb, &settings)?;
     let valid = ray_valid(fb, origin, direction, tmin, tmax)?;
     let traced = fb.unary(UnOp::LogicalNot, cull_all)?;
@@ -407,7 +408,7 @@ fn intersect(
         Box::new(
             move |fb: &mut FunctionBuilder<'_>, fault: &mut Option<ResultField>| {
                 fb.ray_query_initialize(query, ray)?;
-                traverse(fb, query, table)?;
+                traverse(fb, query, table, (&accept, &end))?;
                 let (record, hit) = committed(fb, query, &fields, ccw, record_ty, fault)?;
                 let mut out = vec![record];
                 if levels {
@@ -483,36 +484,34 @@ enum TableSource {
     Address(SValue),
 }
 
-/// Whether the intersection function table accepts the query's candidate triangle:
-/// [`entry_accepts`] (or [`id_entry_accepts`]) at the candidate instance's shader-binding-table
-/// record offset.
-fn table_accepts(
+/// The intersection function table's entry for the query's candidate triangle, at the candidate
+/// instance's shader-binding-table record offset: whether the table is unbound, and the entry's
+/// word ([`entry_word`], [`address_entry_word`]).
+fn table_entry(
     fb: &mut FunctionBuilder<'_>,
     query: SValue,
     table: TableSource,
-) -> BResult<SValue> {
+) -> BResult<(SValue, SValue)> {
     let index = fb.ray_query_get(
         query,
         RayQueryValue::InstanceShaderBindingTableRecordOffset,
         false,
     )?;
     match table {
-        TableSource::Slot(t) => entry_accepts(fb, t, index),
-        TableSource::Address(address) => address_entry_accepts(fb, address, index),
+        TableSource::Slot(t) => entry_word(fb, t, index),
+        TableSource::Address(address) => address_entry_word(fb, address, index),
     }
 }
 
-/// Whether the table (`view`, its words starting at word `base`, laid out as `pipeline::table`
-/// says) accepts a candidate triangle at entry `index`: the table is unbound (its present word
-/// is [`FunctionHandle::NULL_WORD`], as in a zero-filled neutral buffer), or `index` is below
-/// its size and the entry's word is [`FunctionHandle::RESERVED_WORD`], the opaque triangle
-/// function (module docs). Every word is read within the bound range; an entry past the size or
-/// the range reads as null.
-fn entry_accepts(
+/// Of the table (`view`, its words starting at word `base`, laid out as `pipeline::table`
+/// says), whether it is unbound (its present word is [`FunctionHandle::NULL_WORD`], as in a
+/// zero-filled neutral buffer), and its entry `index`'s word. Every word is read within the bound
+/// range; an entry past the size or the range reads as null.
+fn entry_word(
     fb: &mut FunctionBuilder<'_>,
     (view, base): (View, SValue),
     index: SValue,
-) -> BResult<SValue> {
+) -> BResult<(SValue, SValue)> {
     let global = fb.module().global_value(view.global)?;
     let len = fb.array_length(global, 0)?;
     let at_present = word_after(fb, base, PRESENT_WORD)?;
@@ -529,19 +528,18 @@ fn entry_accepts(
     let null = u32c(fb, FunctionHandle::NULL_WORD)?;
     let entry = fb.select(in_table, entry, null)?;
     let unbound = is(fb, present, FunctionHandle::NULL_WORD)?;
-    let opaque = is(fb, entry, FunctionHandle::RESERVED_WORD)?;
-    fb.binary(BinOp::LogicalOr, unbound, opaque)
+    Ok((unbound, entry))
 }
 
-/// [`entry_accepts`] of a table loaded from memory, whose words lie at `address` (the zero range's
-/// for a null address, whose words are all 0: an unbound table, so a candidate is committed). The
-/// entry word is read only below the table's size word, and the entry's index is otherwise 0, a
-/// header word, so no read passes the table's words.
-fn address_entry_accepts(
+/// [`entry_word`] of a table loaded from memory, whose words lie at `address` (the zero range's
+/// for a null address, whose words are all 0: an unbound table). The entry word is read only below
+/// the table's size word, and the entry's index is otherwise 0, a header word, so no read passes
+/// the table's words.
+fn address_entry_word(
     fb: &mut FunctionBuilder<'_>,
     address: SValue,
     index: SValue,
-) -> BResult<SValue> {
+) -> BResult<(SValue, SValue)> {
     let mut words = PsbMem::at(address).read_only(true);
     let at_present = u32c(fb, PRESENT_WORD)?;
     let present = words.read(fb, at_present)?;
@@ -556,8 +554,7 @@ fn address_entry_accepts(
     let null = u32c(fb, FunctionHandle::NULL_WORD)?;
     let entry = fb.select(in_table, entry, null)?;
     let unbound = is(fb, present, FunctionHandle::NULL_WORD)?;
-    let opaque = is(fb, entry, FunctionHandle::RESERVED_WORD)?;
-    fb.binary(BinOp::LogicalOr, unbound, opaque)
+    Ok((unbound, entry))
 }
 
 /// The `u64` of a device address held as a `uvec2`, low word first (or already a `u64`).
@@ -582,12 +579,26 @@ fn word_after(fb: &mut FunctionBuilder<'_>, base: SValue, word: u32) -> BResult<
     fb.binary(BinOp::IAdd, base, word)
 }
 
+/// Whether `word` is one of `words`.
+fn one_of(fb: &mut FunctionBuilder<'_>, word: SValue, words: &[u32]) -> BResult<SValue> {
+    let mut any = bool_c(fb, false)?;
+    for &w in words {
+        let hit = is(fb, word, w)?;
+        any = fb.binary(BinOp::LogicalOr, any, hit)?;
+    }
+    Ok(any)
+}
+
 /// Proceed until traversal completes, committing every triangle candidate the table accepts
-/// (every one through the null table, `table` `None`).
+/// (every one through the null table, `table` `None`): an unbound table's, and an entry that holds
+/// the opaque triangle function or an any-hit function that accepts and continues (`accept`). An
+/// entry that holds an any-hit function that rejects and ends the search (`end`) ends it there,
+/// the intersection committed so far kept (`OpRayQueryTerminateKHR`).
 fn traverse(
     fb: &mut FunctionBuilder<'_>,
     query: SValue,
     table: Option<TableSource>,
+    (accept, end): (&[u32], &[u32]),
 ) -> BResult<()> {
     fb.loop_(
         &mut (),
@@ -609,12 +620,24 @@ fn traverse(
                 // uncommitted without an intersection function.
                 let kind = fb.ray_query_get(query, RayQueryValue::Type, false)?;
                 let triangle = is(fb, kind, 0)?;
-                let commit = match table {
+                let (commit, stop) = match table {
                     Some(t) => {
-                        let accepts = table_accepts(fb, query, t)?;
-                        fb.binary(BinOp::LogicalAnd, triangle, accepts)?
+                        let (unbound, entry) = table_entry(fb, query, t)?;
+                        let opaque = is(fb, entry, FunctionHandle::RESERVED_WORD)?;
+                        let accepted = one_of(fb, entry, accept)?;
+                        let accepts = fb.binary(BinOp::LogicalOr, unbound, opaque)?;
+                        let accepts = fb.binary(BinOp::LogicalOr, accepts, accepted)?;
+                        let ends = one_of(fb, entry, end)?;
+                        let bound = fb.unary(UnOp::LogicalNot, unbound)?;
+                        let ends = fb.binary(BinOp::LogicalAnd, bound, ends)?;
+                        (
+                            fb.binary(BinOp::LogicalAnd, triangle, accepts)?,
+                            (!end.is_empty())
+                                .then(|| fb.binary(BinOp::LogicalAnd, triangle, ends))
+                                .transpose()?,
+                        )
                     }
-                    None => triangle,
+                    None => (triangle, None),
                 };
                 fb.if_(
                     ctx,
@@ -625,6 +648,17 @@ fn traverse(
                     }),
                     None,
                 )?;
+                if let Some(stop) = stop {
+                    fb.if_(
+                        ctx,
+                        stop,
+                        Box::new(move |fb: &mut FunctionBuilder<'_>, _: &mut ()| {
+                            fb.ray_query_terminate(query)?;
+                            Ok(ArmEnd::FallThrough(Vec::new()))
+                        }),
+                        None,
+                    )?;
+                }
                 Ok(())
             },
         ),

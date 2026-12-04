@@ -260,7 +260,12 @@ fn a_table_accepts_a_triangle_at_its_opaque_entries_or_unbound() {
     let m = harness(|fb, input, out| {
         let index = word(fb, input, 0);
         let base = u32c(fb, BASE).expect("base");
-        let accepts = entry_accepts(fb, (input, base), index).expect("accepts");
+        // The traversal's acceptance, with no any-hit function: unbound, or the opaque entry.
+        let (unbound, entry) = entry_word(fb, (input, base), index).expect("entry");
+        let opaque = is(fb, entry, FunctionHandle::RESERVED_WORD).expect("opaque");
+        let accepts = fb
+            .binary(BinOp::LogicalOr, unbound, opaque)
+            .expect("accepts");
         let v = bit(fb, accepts);
         put(fb, out, 0, v);
     });

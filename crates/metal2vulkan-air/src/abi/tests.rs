@@ -3738,6 +3738,32 @@ fn visible_functions_decode() {
     );
 }
 
+/// A visible function that returns a value declares it (`air.visible_output`), except the Metal
+/// shader converter's any-hit function, whose `{i1, i1}` result it leaves undeclared: that return
+/// alone may have no output. A `float` return with none is still a mismatch.
+#[test]
+fn only_an_any_hit_pair_may_go_undeclared() {
+    let with_ret = |pair: bool| {
+        module_with(move |b| {
+            let i32t = b.int(32);
+            let ptr = b.ptr(AddrSpace::Thread);
+            let ret = if pair {
+                let i1 = b.int(1);
+                b.struct_ty(&[i1, i1])
+            } else {
+                b.float()
+            };
+            let f = entry_fn(b, "f", ret, &[i32t, ptr]);
+            let outputs = node(b, &[]);
+            let inputs = visible_inputs(b);
+            let v = node(b, &[F(f), N(outputs), N(inputs)]);
+            b.named_md("air.visible", &[v]);
+        })
+    };
+    with_ret(true).expect("an undeclared {i1, i1} result");
+    expect_abi(with_ret(false), AbiError::SignatureMismatch);
+}
+
 #[test]
 fn visible_function_grammar_is_strict() {
     // Replace one input node.

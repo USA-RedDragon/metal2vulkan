@@ -232,10 +232,26 @@ fn visible_function(
     }
     meter.release(params.len());
     let returns = m.types().get(*ret) != Some(&Type::Void);
-    if v.outputs.len() != usize::from(returns) {
+    // The Metal shader converter's any-hit function returns `{i1, i1}` with no
+    // `air.visible_output` (`canon::any_hit`): that return, and only it, may go undeclared.
+    let any_hit = v.outputs.is_empty() && any_hit_pair(m, *ret);
+    if v.outputs.len() != usize::from(returns) && !any_hit {
         return Err(mismatch(None));
     }
     Ok(())
+}
+
+/// Whether `ret` is `{i1, i1}`, the Metal shader converter's any-hit result.
+fn any_hit_pair(m: &Module, ret: crate::ir::TypeId) -> bool {
+    match m.types().get(ret) {
+        Some(Type::Struct { fields, .. }) => {
+            fields.len() == 2
+                && fields
+                    .iter()
+                    .all(|f| m.types().get(*f) == Some(&Type::Int(1)))
+        }
+        _ => false,
+    }
 }
 
 /// A Core Image kernel against its IR signature: it is defined here, every LLVM parameter has

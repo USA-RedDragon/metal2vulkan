@@ -113,6 +113,13 @@ impl FunctionBuilder<'_> {
         self.emit_void(Inst::RayQuery(RayQueryInst::Confirm { query }))
     }
 
+    /// `OpRayQueryTerminateKHR`: end the traversal, keeping the committed intersection.
+    pub fn ray_query_terminate(&mut self, query: Value) -> BResult<()> {
+        const OP: crate::spv::Op = crate::spv::Op::RayQueryTerminateKHR;
+        self.query_operand(OP, 0, query)?;
+        self.emit_void(Inst::RayQuery(RayQueryInst::Terminate { query }))
+    }
+
     /// `OpRayQueryGetIntersection*KHR`: `value` of the committed (`committed`) or the candidate
     /// intersection, in the opcode's result type ([`RayQueryValue`]).
     pub fn ray_query_get(
