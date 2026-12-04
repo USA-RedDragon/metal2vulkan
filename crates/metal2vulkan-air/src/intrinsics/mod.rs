@@ -474,7 +474,14 @@ pub fn classify(name: &[u8], sym: Sym, fn_ty: TypeId, types: &TypeTable) -> Opti
         match llvm::parse(rest, sym, types, fn_ty) {
             Ok(llvm::Parsed::Dropped(d)) => DeclClass::Drop(d),
             Ok(llvm::Parsed::Kept(op)) => match op.signature() {
-                Some(sig) if !sig.matches(types, fn_ty) => DeclClass::Mismatch,
+                Some(sig)
+                    if !sig.matches(types, fn_ty)
+                        && !op
+                            .legacy_signature()
+                            .is_some_and(|legacy| legacy.matches(types, fn_ty)) =>
+                {
+                    DeclClass::Mismatch
+                }
                 _ => DeclClass::Llvm(op),
             },
             Err(llvm::Fail::Unknown) => DeclClass::Unknown,
@@ -550,10 +557,15 @@ pub fn bind(
             let imm = Immediates::new(op.signature(), args, consts);
             Ok(op.bind(&imm)?.map_or(Bound::Unknown, Bound::Air))
         }
-        DeclClass::Llvm(op) => match op.signature() {
-            Some(sig) => Ok(Bound::Llvm(op.bind(&Immediates::new(sig, args, consts))?)),
-            None => Ok(Bound::Llvm(op)),
-        },
+        DeclClass::Llvm(op) => {
+            let legacy = op
+                .legacy_signature()
+                .filter(|l| l.params().len() == args.len());
+            match legacy.or_else(|| op.signature()) {
+                Some(sig) => Ok(Bound::Llvm(op.bind(&Immediates::new(sig, args, consts))?)),
+                None => Ok(Bound::Llvm(op)),
+            }
+        }
         DeclClass::Mismatch => Err(IntrinsicError::SignatureMismatch),
         DeclClass::Drop(_) | DeclClass::Unknown => Ok(Bound::Unknown),
     }

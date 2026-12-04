@@ -298,6 +298,12 @@ impl<'a> Immediates<'a> {
         }
     }
 
+    /// The position of the call's last operand: the volatile flag of a memory intrinsic, after the
+    /// alignment operand the older declaration adds.
+    pub fn last(&self) -> usize {
+        self.args.len().saturating_sub(1)
+    }
+
     /// Immediate operand `i` as an `i1` flag.
     pub fn flag(&self, i: usize) -> Result<bool, IntrinsicError> {
         Ok(self.get(i)? != 0)
