@@ -2188,7 +2188,9 @@ fn note_ordered(cx: &mut SelectCx<'_>, s: &AccessStrategy) {
     let accesses: Vec<&Access> = match s {
         AccessStrategy::Load(a) | AccessStrategy::Store(a) => vec![a],
         AccessStrategy::Handle(
-            handle::HandleStrategy::Lookup(a) | handle::HandleStrategy::SamplerLookup(a),
+            handle::HandleStrategy::Lookup(a)
+            | handle::HandleStrategy::SamplerLookup(a)
+            | handle::HandleStrategy::StructureLookup(a),
         ) => a.static_access().into_iter().collect(),
         AccessStrategy::Memory(m) => {
             let mut v = Vec::new();
@@ -2264,6 +2266,11 @@ fn volatile_form(s: AccessStrategy) -> Result<AccessStrategy, Error> {
         AccessStrategy::Handle(handle::HandleStrategy::SamplerLookup(a)) => AccessStrategy::Handle(
             handle::HandleStrategy::SamplerLookup(Box::new(a.volatile())),
         ),
+        AccessStrategy::Handle(handle::HandleStrategy::StructureLookup(a)) => {
+            AccessStrategy::Handle(handle::HandleStrategy::StructureLookup(Box::new(
+                a.volatile(),
+            )))
+        }
         _ => return Err(refuse(AccessCause::Volatile)),
     })
 }

@@ -87,7 +87,7 @@ use crate::air::intrinsics::{
 };
 use crate::air::ir::{
     AddrSpace, ArgIdx, Body, Callee, CastOp, Const, FuncId, Inst, InstId, InstKind, Type, TypeId,
-    Value,
+    Value, ValueId,
 };
 use crate::budget::{tree_bytes, vec_bytes, Growth, Meter};
 use crate::device::requirements::VkFeature;
@@ -166,8 +166,8 @@ pub enum RayTracingStrategy {
 /// How one intersect call lowers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IntersectPlan {
-    /// The Metal buffer slot of its acceleration structure.
-    pub slot: u32,
+    /// Its acceleration structure: an entry argument's, or one loaded from memory.
+    pub structure: StructureRef,
     pub tags: IntersectTags,
     /// The lowered record: the result's fields, in order, without the primitive-data pointer.
     pub record: DemoteTy,
@@ -176,6 +176,16 @@ pub struct IntersectPlan {
     pub table: Option<u32>,
     /// A multi-level intersector's instance-id stores, `None` for any other.
     pub levels: Option<Box<LevelIds>>,
+}
+
+/// Where an intersect call's acceleration structure comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructureRef {
+    /// The entry argument at this Metal buffer slot: its descriptor.
+    Slot(u32),
+    /// A structure loaded from memory: its device address (`docs/RESOURCE-ID.md`), the `uvec2`
+    /// value of the load (`access::handle::STRUCTURE_ADDRESS`), converted to the structure.
+    Address(ValueId),
 }
 
 /// Where a multi-level intersector writes the ids of the instances a hit traversed: the first
@@ -367,6 +377,25 @@ pub fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<(), Error
     if counts_only {
         return Ok(());
     }
+    address_features(cx)?;
+    let (slot, level) = slot_of(b)?;
+    if cx
+        .families
+        .raytracing
+        .structures
+        .insert(slot, level)
+        .is_none()
+    {
+        cx.descriptors.acceleration_structures =
+            cx.descriptors.acceleration_structures.saturating_add(1);
+    }
+    Ok(())
+}
+
+/// Refuse a structure, an argument's or one loaded from memory, on a profile that cannot build
+/// and query acceleration structures: `rayQuery`, `accelerationStructure` and
+/// `bufferDeviceAddress`, which a device address of a structure needs too.
+fn address_features(cx: &SelectCx<'_>) -> Result<(), Error> {
     let enabled = &cx.profile.fields().enabled.features;
     let missing: Vec<Capability> = [
         VkFeature::RayQuery,
@@ -379,17 +408,6 @@ pub fn select_param(cx: &mut SelectCx<'_>, b: &ParamBinding) -> Result<(), Error
     .collect();
     if !missing.is_empty() {
         return Err(Unsupported::needs_any_of(Feature::RayTracing, vec![missing]).into());
-    }
-    let (slot, level) = slot_of(b)?;
-    if cx
-        .families
-        .raytracing
-        .structures
-        .insert(slot, level)
-        .is_none()
-    {
-        cx.descriptors.acceleration_structures =
-            cx.descriptors.acceleration_structures.saturating_add(1);
     }
     Ok(())
 }
@@ -1271,14 +1289,34 @@ fn intersect(
         },
         None => return Err(invariant("an intersect call without its table")),
     };
-    // The structure is an entry argument whose level the tags name.
-    let Some(b) = arg(IntersectRole::Structure).and_then(|s| cx.param(s)) else {
-        return Err(refuse(
-            cx,
-            Unsupported::not_implemented(Feature::RayTracing),
-        ));
-    };
-    let (slot, level) = slot_of(b)?;
+    // The structure: an entry argument whose level the tags name, or one loaded from memory, an
+    // instance structure (an address names no level; a Vulkan top-level structure is the only
+    // kind an instanced intersector traverses).
+    let structure_arg = arg(IntersectRole::Structure);
+    let (structure, level) =
+        match structure_arg.and_then(|s| cx.param(s)) {
+            Some(b) => {
+                let (slot, level) = slot_of(b)?;
+                (StructureRef::Slot(slot), level)
+            }
+            None => match structure_arg {
+                Some(s) if crate::lower::access::handle::structure_address(cx, s) => {
+                    address_features(cx)?;
+                    (
+                        StructureRef::Address(cx.values.id(s).ok_or_else(|| {
+                            invariant("a structure address out of the value range")
+                        })?),
+                        AccelerationStructureLevel::Instance,
+                    )
+                }
+                _ => {
+                    return Err(refuse(
+                        cx,
+                        Unsupported::not_implemented(Feature::RayTracing),
+                    ))
+                }
+            },
+        };
     let levels_agree = matches!(
         (t.instancing, level),
         (Instancing::None, AccelerationStructureLevel::Primitive)
@@ -1323,7 +1361,7 @@ fn intersect(
     // lowering's: the artifact says so.
     cx.precision.insert(PrecisionNote::DeviceRayIntersection);
     Ok(RayTracingStrategy::Intersect(Box::new(IntersectPlan {
-        slot,
+        structure,
         tags: t,
         record,
         table,

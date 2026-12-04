@@ -884,6 +884,11 @@ pub enum RayQueryInst {
     },
     /// `OpRayQueryProceedKHR`: `bool`, whether traversal stopped at a candidate.
     Proceed { query: Value },
+    /// `OpConvertUToAccelerationStructureKHR`: the acceleration structure whose device address is
+    /// `address`, a `uvec2` (low word first) or a 64-bit unsigned integer. Not an operation on a
+    /// query: it makes the structure an initialization traverses from an address read from memory
+    /// (`docs/RESOURCE-ID.md`).
+    Convert { address: Value },
     /// `OpRayQueryConfirmIntersectionKHR`: commit the current (triangle) candidate.
     Confirm { query: Value },
     /// `OpRayQueryGetIntersection*KHR` of the committed (`committed`) or the candidate
@@ -920,6 +925,7 @@ impl RayQueryInst {
             RayQueryInst::Proceed { query }
             | RayQueryInst::Confirm { query }
             | RayQueryInst::Get { query, .. } => f(*query),
+            RayQueryInst::Convert { address } => f(*address),
         }
     }
 
@@ -945,6 +951,7 @@ impl RayQueryInst {
             RayQueryInst::Proceed { query }
             | RayQueryInst::Confirm { query }
             | RayQueryInst::Get { query, .. } => f(query),
+            RayQueryInst::Convert { address } => f(address),
         }
     }
 
@@ -954,7 +961,8 @@ impl RayQueryInst {
             RayQueryInst::Get { which, .. } => f(*which),
             RayQueryInst::Initialize { .. }
             | RayQueryInst::Proceed { .. }
-            | RayQueryInst::Confirm { .. } => {}
+            | RayQueryInst::Confirm { .. }
+            | RayQueryInst::Convert { .. } => {}
         }
     }
 
@@ -964,6 +972,7 @@ impl RayQueryInst {
         match self {
             RayQueryInst::Initialize { .. } => Op::RayQueryInitializeKHR,
             RayQueryInst::Proceed { .. } => Op::RayQueryProceedKHR,
+            RayQueryInst::Convert { .. } => Op::ConvertUToAccelerationStructureKHR,
             RayQueryInst::Confirm { .. } => Op::RayQueryConfirmIntersectionKHR,
             RayQueryInst::Get { value, .. } => value.to_spirv(),
         }

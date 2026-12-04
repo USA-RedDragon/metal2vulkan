@@ -71,7 +71,7 @@ use crate::air::ir::{InstId, InstKind, Value};
 use crate::lower::access::local;
 use crate::lower::arith;
 use crate::lower::emit::EmitCx;
-use crate::lower::raytracing::{structure, table, IntersectPlan, RayTracingStrategy};
+use crate::lower::raytracing::{structure, table, IntersectPlan, RayTracingStrategy, StructureRef};
 use crate::memory::views::{self, View};
 use crate::pipeline::sym::PushField;
 use crate::pipeline::table::FunctionHandle;
@@ -331,7 +331,14 @@ fn intersect(
         forced_opacity: get(cx, fb, IntersectRole::ForcedOpacity)?,
         accept_any: get(cx, fb, IntersectRole::AcceptAny)?,
     };
-    let accel = structure(cx, fb, p.slot)?;
+    let accel = match p.structure {
+        StructureRef::Slot(slot) => structure(cx, fb, slot)?,
+        // The device address the load read, converted.
+        StructureRef::Address(v) => {
+            let address = cx.operand(fb, v)?;
+            fb.convert_to_acceleration_structure(address)?
+        }
+    };
     let table = match p.table {
         Some(slot) => Some(table(cx, fb, slot)?),
         None => None,

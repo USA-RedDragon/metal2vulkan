@@ -31,6 +31,18 @@ pub struct RayInit {
 }
 
 impl FunctionBuilder<'_> {
+    /// `OpConvertUToAccelerationStructureKHR`: the acceleration structure at device address
+    /// `address`, a `uvec2` (low word first) or a 64-bit unsigned integer.
+    pub fn convert_to_acceleration_structure(&mut self, address: Value) -> BResult<Value> {
+        const OP: crate::spv::Op = crate::spv::Op::ConvertUToAccelerationStructureKHR;
+        let address_bits = |n: &super::Num| {
+            n.is_int() && ((n.width == 32 && n.n == 2) || (n.width == 64 && n.is_scalar()))
+        };
+        self.want(OP, 0, address, address_bits)?;
+        let ty = self.module().ty(Type::AccelerationStructure)?;
+        self.emit(Inst::RayQuery(RayQueryInst::Convert { address }), ty)
+    }
+
     /// A fresh `Function` variable holding a ray query; returns its pointer.
     pub fn ray_query(&mut self) -> BResult<Value> {
         let ty = self.module().ty(Type::RayQuery)?;

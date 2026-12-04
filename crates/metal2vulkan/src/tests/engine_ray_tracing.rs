@@ -14,13 +14,17 @@
 //!
 //! A structure's instance count is the binder's push field: it translates on every profile, and the
 //! interpreter runs it over the binder's instantiated push bytes.
+//!
+//! A structure loaded from memory is its device address (`docs/RESOURCE-ID.md`): the load reads
+//! its 8 bytes as two words, and the intersect call converts them
+//! (`OpConvertUToAccelerationStructureKHR`).
 
 use crate::device::requirements::VkFeature;
 use crate::device::DeviceProfile;
 use crate::error::{
     Capability, DiagName, Error, Feature, Location, LowerFamily, Needs, Unsupported,
 };
-use crate::pipeline::testing::{compile, llvm_assemble, AssembleError, Scratch};
+use crate::pipeline::testing::{compile, link_and_validate, llvm_assemble, AssembleError, Scratch};
 use crate::spirv::testing::committed_profiles;
 
 const HEADER: &str = "target datalayout = \"e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32\"\ntarget triple = \"air64_v28-apple-macosx26.0.0\"\n\n";
@@ -1013,4 +1017,46 @@ fn a_count_of_anything_but_an_instance_argument_is_refused() {
             }
         }
     }
+}
+
+/// [`instanced_kernel`] with its structure loaded from memory: parameter 2 is a device buffer
+/// (`device const ulong *`) whose first 8 bytes hold the structure's device address, as the
+/// Metal shader converter's dispatch argument and descriptor tables hold one.
+fn loaded_structure_kernel() -> String {
+    instanced_kernel()
+        .replace(
+            "@air.get_null_intersection_function_table()\n  %r = call",
+            "@air.get_null_intersection_function_table()\n  %as = load ptr addrspace(1), ptr \
+             addrspace(1) %2, align 8\n  %r = call",
+        )
+        .replace(
+            "float 0.0, float 100.0, ptr addrspace(1) %2, i32",
+            "float 0.0, float 100.0, ptr addrspace(1) %as, i32",
+        )
+        .replace(&structure(2, "instance"), &buffer(2, "air.read", "scene"))
+}
+
+/// An acceleration structure loaded from memory translates on every profile that traces rays:
+/// the intersect call converts the address the load read, and `spirv-val` accepts the module.
+#[test]
+fn a_structure_loaded_from_memory_is_its_device_address() {
+    let text = loaded_structure_kernel();
+    assert!(text.contains("%as = load ptr addrspace(1)"), "{text}");
+    assert!(text.contains("ptr addrspace(1) %as, i32"), "{text}");
+    let Some(bc) = assemble("loaded-structure", &text) else {
+        return;
+    };
+    let mut traced = 0;
+    for (stem, p) in committed_profiles().expect("committed profiles") {
+        if !traces(&p) {
+            continue;
+        }
+        traced += 1;
+        let a = compile(&bc, "k", &p).unwrap_or_else(|e| panic!("{stem}: {e}"));
+        let (_, words) = link_and_validate(&a, &p).unwrap_or_else(|e| panic!("{stem}: L3: {e}"));
+        // `OpConvertUToAccelerationStructureKHR` (4447): one word count and opcode word.
+        let convert = words.iter().any(|w| w & 0xffff == 4447);
+        assert!(convert, "{stem}: no OpConvertUToAccelerationStructureKHR");
+    }
+    assert!(traced > 0, "no committed profile traces rays");
 }

@@ -2047,6 +2047,7 @@ impl Ser<'_> {
                         o.iter().map(|x| v(*x)).collect::<BResult<Vec<u32>>>()?
                     }
                     RayQueryInst::Proceed { query } => with(head()?, &[v(*query)?]),
+                    RayQueryInst::Convert { address } => with(head()?, &[v(*address)?]),
                     RayQueryInst::Get { query, which, .. } => {
                         with(head()?, &[v(*query)?, self.cid(*which)?])
                     }

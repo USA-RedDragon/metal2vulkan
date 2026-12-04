@@ -159,6 +159,20 @@ const IDENTITY_SAMPLER_ID: DemoteTy = DemoteTy::Vector {
     len: 2,
 };
 
+/// The representation of an acceleration structure loaded from memory: its device address, a
+/// `uvec2` low word first (`docs/RESOURCE-ID.md`), which `OpConvertUToAccelerationStructureKHR`
+/// takes as it is ([`emit_structure_address`]).
+pub(crate) const STRUCTURE_ADDRESS: DemoteTy = DemoteTy::Vector {
+    elem: crate::spirv::ids::ScalarTy::Int { bits: 32 },
+    len: 2,
+};
+
+/// Whether handle value `v` is an acceleration structure loaded from memory, held as its device
+/// address ([`STRUCTURE_ADDRESS`]).
+pub(crate) fn structure_address(cx: &SelectCx<'_>, v: Value) -> bool {
+    handles::heap_handle(cx.memory, v) == Some(HandleClass::AccelerationStructure)
+}
+
 /// Whether handle value `v` is an argument buffer's sampler, held as its resource ID
 /// ([`IDENTITY_SAMPLER_ID`]).
 fn identity_sampler(cx: &SelectCx<'_>, v: Value) -> bool {
@@ -217,6 +231,9 @@ pub enum HandleStrategy {
     /// A sampler handle loaded from an argument buffer: the 8-byte resource id the access reads,
     /// searched in the sampler table.
     SamplerLookup(Box<IdLoad>),
+    /// An acceleration structure loaded from memory: the 8-byte device address the access reads,
+    /// kept as it is ([`STRUCTURE_ADDRESS`]).
+    StructureLookup(Box<IdLoad>),
 }
 
 /// Where a heap handle's resource id is read.
@@ -286,6 +303,9 @@ impl HandleStrategy {
             HandleStrategy::SamplerLookup(a) => {
                 a.reach(slots).qualify("access.handle.sampler_lookup")
             }
+            HandleStrategy::StructureLookup(a) => {
+                a.reach(slots).qualify("access.handle.structure_lookup")
+            }
         }
     }
 
@@ -300,9 +320,9 @@ impl HandleStrategy {
             HandleStrategy::Load(Element::Handle(_)) => 4,
             HandleStrategy::Load(Element::Dynamic { .. }) => 40,
             // The id's load, its two words, and their handle's arithmetic.
-            HandleStrategy::Lookup(a) | HandleStrategy::SamplerLookup(a) => {
-                LOOKUP_CALL_WORDS.saturating_add(a.words())
-            }
+            HandleStrategy::Lookup(a)
+            | HandleStrategy::SamplerLookup(a)
+            | HandleStrategy::StructureLookup(a) => LOOKUP_CALL_WORDS.saturating_add(a.words()),
         }
     }
 }
@@ -313,10 +333,16 @@ fn lowered_class(class: HandleClass) -> bool {
     matches!(class, HandleClass::Texture | HandleClass::Sampler)
 }
 
-/// The class of handle value `v`, if it is a texture or sampler handle.
+/// The class of handle value `v`, if it is a texture or sampler handle, or an acceleration
+/// structure loaded from memory ([`structure_address`]; one an entry argument binds is the ray
+/// tracing family's).
 fn handle_class(cx: &SelectCx<'_>, v: Value) -> Option<HandleClass> {
     match cx.memory.repr(v)? {
         Repr::Handle { class, .. } if lowered_class(class) => Some(class),
+        Repr::Handle {
+            class: HandleClass::AccelerationStructure,
+            ..
+        } if structure_address(cx, v) => Some(HandleClass::AccelerationStructure),
         _ => None,
     }
 }
@@ -429,6 +455,9 @@ pub fn lowered_pointer(cx: &SelectCx<'_>, v: Value) -> Result<Option<DemoteTy>, 
     }
     if identity_sampler(cx, v) {
         return Ok(Some(IDENTITY_SAMPLER_ID));
+    }
+    if structure_address(cx, v) {
+        return Ok(Some(STRUCTURE_ADDRESS));
     }
     Ok(Some(DemoteTy::HandleIndex))
 }
@@ -900,6 +929,26 @@ pub fn select(
     let result = handle_class(cx, here);
     let array = array_class(cx, here);
     let joined = joined_word(&cx.families.access, here);
+    // An acceleration structure loaded from memory: its device address, read as two words.
+    // Nothing else is lowered for one (a merge or copy of it is refused, as before).
+    if result == Some(HandleClass::AccelerationStructure) {
+        return match &inst.kind {
+            InstKind::Load {
+                ptr,
+                align,
+                volatile: false,
+                atomic: None,
+                ..
+            } => Ok(Some(HandleStrategy::StructureLookup(Box::new(lookup(
+                cx,
+                *ptr,
+                *align,
+                Table::Structures,
+                m,
+            )?)))),
+            _ => Err(Unsupported::not_implemented(Feature::RayTracing).into()),
+        };
+    }
     Ok(Some(match &inst.kind {
         // A merge of a word web's handle words, or the bits of one of its handles: the handle
         // index of the branch taken ([`plan_words`]).
@@ -1089,6 +1138,9 @@ enum Table {
     Handles,
     /// The sampler table: a sampler's.
     Samplers,
+    /// An acceleration structure's device address, read wherever the program keeps it: no
+    /// argument-buffer member is required of the pointer, as the address is no table's index.
+    Structures,
 }
 
 /// The resource-id load of a heap texture or sampler handle through buffer pointer `ptr` (the
@@ -1109,6 +1161,7 @@ fn lookup(
             handles::member_access(cx.entry, cx.memory, cx.body, ptr, bytes).map(|_| ())?
         }
         Table::Samplers => handles::sampler_member(cx.entry, cx.memory, cx.body, ptr, bytes)?,
+        Table::Structures => {}
     }
     let leaf = Leaf {
         form: Form {
@@ -1204,7 +1257,9 @@ pub fn emit(
             let base = k32(fb, *handle_lo)?;
             fb.binary(BinOp::IAdd, base, delta)?
         }
-        HandleStrategy::Lookup(a) | HandleStrategy::SamplerLookup(a) => {
+        HandleStrategy::Lookup(a)
+        | HandleStrategy::SamplerLookup(a)
+        | HandleStrategy::StructureLookup(a) => {
             let id = match a.as_ref() {
                 IdLoad::Static(a) => {
                     let p = cx.operand(fb, a.ptr)?;
@@ -1218,6 +1273,11 @@ pub fn emit(
             };
             return match s {
                 HandleStrategy::SamplerLookup(_) => emit_identity_sampler(cx, fb, vid, id),
+                // The device address as the program wrote it.
+                HandleStrategy::StructureLookup(_) => {
+                    cx.define(vid, id);
+                    Ok(())
+                }
                 _ => emit_identity_handle(cx, fb, vid, id),
             };
         }

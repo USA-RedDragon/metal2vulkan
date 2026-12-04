@@ -452,7 +452,7 @@ pub fn domain(
             if c != class {
                 return Err(not_implemented(Feature::HandleAsPointer));
             }
-            if !matches!(class, HandleClass::Texture | HandleClass::Sampler) || !heap_roots(roots) {
+            if !heap_class(class) || !heap_roots(roots) {
                 return Err(not_implemented(Feature::ArgumentBufferTextures));
             }
             return Ok(Domain::Heap);
@@ -461,13 +461,21 @@ pub fn domain(
     candidates(e, mp, v, class, m).map(Domain::Static)
 }
 
-/// The class of `v` when it is a heap texture or sampler handle (the value of an instruction
-/// whose every root is `Dynamic` or null, with a `Dynamic` one).
+/// Whether a handle of `class` may be loaded from memory: a texture or sampler (its resource
+/// ID), or an acceleration structure (its device address, `docs/RESOURCE-ID.md`).
+fn heap_class(class: HandleClass) -> bool {
+    matches!(
+        class,
+        HandleClass::Texture | HandleClass::Sampler | HandleClass::AccelerationStructure
+    )
+}
+
+/// The class of `v` when it is a heap texture, sampler or acceleration-structure handle (the
+/// value of an instruction whose every root is `Dynamic` or null, with a `Dynamic` one).
 pub fn heap_handle(mp: &MemoryPlan, v: Value) -> Option<HandleClass> {
     match (v, mp.repr(v)?) {
         (Value::Inst(_), Repr::Handle { class, cands })
-            if matches!(class, HandleClass::Texture | HandleClass::Sampler)
-                && heap_roots(mp.roots(cands)) =>
+            if heap_class(class) && heap_roots(mp.roots(cands)) =>
         {
             Some(class)
         }
