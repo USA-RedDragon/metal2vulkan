@@ -97,6 +97,33 @@ obstacle. What the raygen needs, in the order it meets it:
 5. **Payload.** The payload is the raygen's own alloca (`ptr nonnull %9`) passed to the callee as
    `ptr addrspace(5)`: the linked callee reads and writes it in place, so no layout is chosen.
 
+## Where each piece lands in the code (read, not yet changed)
+
+- **Entry role.** An entry is found by name in `AirAbi::entries` (`air::canon::select`); a visible
+  function is in `AirAbi::visible_functions` and `FunctionSource::Visible` refuses at
+  `pipeline::compile::with_request`. The change: decode a visible function that is asked for as an
+  entry into an `EntryPoint` of stage `Kernel` (parameters in address space 2 as `ParamRole::Buffer`
+  at their own index, the `<3 x i32>` as `Builtin::ThreadPositionInGrid`), found by `select` as an
+  entry is; the request is an explicit descriptor flag and a CLI flag. Decode is cached by AIR hash
+  and shared (`Arc<Decoded>`) by about ten sites in `pipeline/compile.rs`, so the synthesis belongs
+  at decode, appended after the module's own entries so no existing entry index moves.
+- **Handles in memory and function pointers.** `air::canon` devirtualizes an indirect call only
+  through a table that is an entry parameter; "a function pointer loaded from memory ... a table that
+  is no entry parameter" is refused there (`post_check`). The memory-loaded VFT must be devirtualized
+  to the same switch over the linked candidates, with the call site's group list
+  (`!air.function_groups`, dropped by the decoder today, `pipeline/descriptor.rs`) bounding it.
+- **Traversal.** `lower::raytracing` takes an acceleration structure and an intersection function
+  table only as entry arguments (`select_param`, `slot_of`): both become a handle loaded from
+  memory (the device-address model of `RESOURCE-ID.md`), `OpConvertUToAccelerationStructureKHR` for
+  the structure and `PhysicalStorageBuffer64` words for the table.
+- **Any-hit.** `Entry::intersection_candidates` refuses a table whose stage may link an
+  intersection function; the any-hit becomes a candidate whose result is read under the rule above.
+
+Each is a change in `metal2vulkan-air`'s canon or in `lower::raytracing`, with golden-table and
+`REFUSALS.md` effects, so the build goes one piece per commit, each with the Control raygen's
+refusal as its measure: today it stops at the acceleration-structure argument (block 7,
+instruction 764); after the handle piece it must stop at the next one.
+
 ## The any-hit result rule
 
 The `{i1, i1}` order is unknown, so the lowering accepts only results it proves order-independent
