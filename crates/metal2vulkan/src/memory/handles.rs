@@ -64,7 +64,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::air::abi::{AbiHandle, AbiInt, Access as AbiAccess, ParamBinding, ParamRole};
-use crate::air::ir::{AddrSpace, Body, GlobalId, InstId, InstKind, Type, Value};
+use crate::air::intrinsics::{Access as TexAccess, AirIntrinsic, TexOp};
+use crate::air::ir::{AddrSpace, Body, Callee, GlobalId, InstId, InstKind, Type, Value};
 use crate::air::Entry;
 use crate::error::{
     AccessCause, Error, Feature, InternalError, InternalKind, LowerFamily, Unsupported,
@@ -512,12 +513,15 @@ struct LoadedMember {
     access: MemberHandle,
 }
 
-/// What an argument-buffer handle member holds: a texture, by its heap array access, or a
-/// sampler.
+/// What an argument-buffer handle member holds: a texture, by its heap array access, a sampler, or
+/// a handle no layout names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MemberHandle {
     Texture(ImageAccess),
     Sampler,
+    /// A handle loaded through a pointer read from memory that no argument-buffer layout
+    /// describes (Apple's converter's descriptor heap): the load's own operations state its access.
+    Unlayouted,
 }
 
 /// The heap array access of a texture handle loaded through buffer pointer `ptr` with alignment
@@ -538,9 +542,10 @@ pub fn member_access(
     body: &Body,
     ptr: Value,
     align: u64,
-) -> Result<ImageAccess, Error> {
+) -> Result<Option<ImageAccess>, Error> {
     match loaded_member(e, mp, body, ptr, align)?.access {
-        MemberHandle::Texture(access) => Ok(access),
+        MemberHandle::Texture(access) => Ok(Some(access)),
+        MemberHandle::Unlayouted => Ok(None),
         MemberHandle::Sampler => Err(not_implemented(Feature::ArgumentBufferTextures)),
     }
 }
@@ -593,13 +598,30 @@ fn loaded_member(
     if !matches!(space, Some(AddrSpace::Device | AddrSpace::Constant)) {
         return Err(Unsupported::access(AccessCause::HandleUse).into());
     }
-    let at = located(e, mp, body, ptr, align, 0)?;
-    Ok(LoadedMember {
-        param: at.param,
-        member: at.member,
-        last: at.last,
-        access: handle_of(at.mem).ok_or_else(unknown_member)?,
-    })
+    match located(e, mp, body, ptr, align, 0) {
+        Ok(at) => Ok(LoadedMember {
+            param: at.param,
+            member: at.member,
+            last: at.last,
+            access: handle_of(at.mem).ok_or_else(unknown_member)?,
+        }),
+        Err(_) if reads_unlayouted_memory(mp, ptr) => Ok(LoadedMember {
+            param: u32::MAX,
+            member: (usize::MAX, usize::MAX),
+            last: usize::MAX,
+            access: MemberHandle::Unlayouted,
+        }),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `ptr` is an address read from memory (a dynamic root), whose pointee no argument-buffer
+/// layout describes.
+fn reads_unlayouted_memory(mp: &MemoryPlan, ptr: Value) -> bool {
+    matches!(
+        mp.repr(ptr),
+        Some(Repr::BufPtr { roots, .. }) if mp.roots(roots) == [Root::Dynamic]
+    )
 }
 
 /// The refusal of a load whose argument-buffer member is not known.
@@ -885,7 +907,7 @@ pub fn sampler_member(
     align: u64,
 ) -> Result<(), Error> {
     match loaded_member(e, mp, body, ptr, align)?.access {
-        MemberHandle::Sampler => Ok(()),
+        MemberHandle::Sampler | MemberHandle::Unlayouted => Ok(()),
         MemberHandle::Texture(_) => Err(not_implemented(Feature::ArgumentBufferTextures)),
     }
 }
@@ -1061,8 +1083,19 @@ impl Working {
             match (member_load(e, mp, body, inst), &inst.kind) {
                 (Some((ptr, align)), _) => {
                     let member = loaded_member(e, mp, body, ptr, align)?;
-                    let MemberHandle::Texture(access) = member.access else {
-                        return Err(not_implemented(Feature::ArgumentBufferTextures));
+                    let access = match member.access {
+                        MemberHandle::Texture(access) => access,
+                        MemberHandle::Unlayouted => {
+                            at = self
+                                .index
+                                .range((std::ops::Bound::Excluded(id), std::ops::Bound::Unbounded))
+                                .next()
+                                .map(|(k, _)| *k);
+                            continue;
+                        }
+                        MemberHandle::Sampler => {
+                            return Err(not_implemented(Feature::ArgumentBufferTextures))
+                        }
                     };
                     if let Some(s) = self.seed.get_mut(me as usize) {
                         *s = Some(access);
@@ -1154,10 +1187,44 @@ impl Working {
                 .next()
                 .map(|(k, v)| (*k, *v));
         }
-        // A group with no load merges only null handles, which the domain calls static.
+        let mut stated = vec![None; access.len()];
+        for (_, inst) in body.insts.iter() {
+            m.tick(1)?;
+            let InstKind::Call(call) = &inst.kind else {
+                continue;
+            };
+            let Callee::Air {
+                op: AirIntrinsic::Texture(t),
+                ..
+            } = &call.callee
+            else {
+                continue;
+            };
+            let storage = matches!(
+                t.op,
+                TexOp::Write | TexOp::Atomic(_) | TexOp::WriteImageblockSlice
+            ) || matches!(t.access, Some(TexAccess::Write | TexAccess::ReadWrite));
+            for arg in call.args.iter() {
+                let Value::Inst(d) = arg else { continue };
+                let Some(slot) = group.get(d).and_then(|&g| stated.get_mut(g as usize)) else {
+                    continue;
+                };
+                match (*slot, storage) {
+                    (_, true) => *slot = Some(ImageAccess::Storage),
+                    (None, false) => *slot = Some(ImageAccess::Sampled),
+                    _ => {}
+                }
+            }
+        }
+        // A group of loads no layout names has the access its operations state; one with no
+        // load of its own merges only null handles, which the domain calls static.
         let access = access
             .into_iter()
-            .map(|a| a.ok_or_else(|| invariant("a heap handle group without a load")))
+            .zip(stated)
+            .map(|(a, s)| {
+                a.or(s)
+                    .ok_or_else(|| invariant("a heap handle group without a load"))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(HeapGroups { group, access })
     }
