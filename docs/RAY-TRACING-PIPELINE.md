@@ -63,6 +63,54 @@ The any-hit order remains unknown. Candidates: `(accept, continue)` (the corpus 
 insensitive to the order, so route C can translate them correctly under either reading; the order
 matters for other titles and needs the converter's runtime to settle.
 
+## Probe: the raygen as a kernel today (raw-AIR edit, 2026-12-04)
+
+`reflectionRayGeneration` of `rt_reflection.0001`, with its `!air.visible` entry rewritten to an
+`!air.kernel` entry (five `air.buffer` arguments in address space 2 at slots 0 to 4, a
+`thread_position_in_grid` for the last) and the module-level `!air.function_groups` named
+metadata dropped, translates as far as block 7, instruction 764, and stops at
+`unsupported: RayTracing (NotImplemented)`. With the named metadata kept, the decoder stops
+earlier (`Abi(UnknownKey) at metadata of entry air.function_groups`): the call-site
+`!air.function_groups` of the indirect calls is already dropped (`pipeline/descriptor.rs`), the
+module-level list is not decoded. The remaining 1,100 lines (textures, arithmetic) are not the
+obstacle. What the raygen needs, in the order it meets it:
+
+1. **Entry role.** A visible function compiles as a kernel entry on request (`RayStage::Raygen`),
+   its parameters bound as the converter's dispatch ABI: four argument-buffer pointers, the
+   `IRDispatchRaysArgument` pointer (parameter 4, marked `air.arg_unused` though the body reads it:
+   the table handles below come from it), and the ray index as the thread position.
+2. **Handles in memory.** The acceleration structure, the intersection function table and the
+   visible function table are each loaded from the dispatch argument as an 8-byte value
+   (`load ptr addrspace(1), ptr addrspace(2)`), not taken as entry arguments, which today's
+   lowering requires. Proposed handle model, one rule for all three: the 64-bit value is the
+   device address of the object. A structure is `OpConvertUToAccelerationStructureKHR` of the
+   address (`VK_KHR_acceleration_structure`'s device address, `bufferDeviceAddress` already
+   required); a table is the address of its words, read through `PhysicalStorageBuffer64` with the
+   layout of `pipeline::table`. The consumer writes the handle it got from `device address`
+   queries, so no new table of handles exists. Needs a runtime statement in `RESOURCE-ID.md`.
+3. **Function pointers.** `air.get_function_pointer_visible_function_table(VFT, i)` and the
+   indirect call it feeds, whose candidates are the functions the call site's
+   `!air.function_groups` names (`closestHit`, `miss`), linked into the entry: a switch over the
+   table's entry word, as linked visible functions already compile. The call site's group list
+   (now dropped by the decoder) must be kept to bound the switch.
+4. **Any-hit as the candidate handler** inside the traversal loop, under the rule below.
+5. **Payload.** The payload is the raygen's own alloca (`ptr nonnull %9`) passed to the callee as
+   `ptr addrspace(5)`: the linked callee reads and writes it in place, so no layout is chosen.
+
+## The any-hit result rule
+
+The `{i1, i1}` order is unknown, so the lowering accepts only results it proves order-independent
+and refuses the rest, naming the unknown ABI:
+
+| Result of the any-hit function | Reading under (accept, continue) | Reading under (continue, accept) | Lowered |
+|---|---|---|---|
+| constant `{true, true}` | accept, keep searching | the same | confirm the candidate, keep traversing |
+| constant `{false, false}` | reject, end the ray | the same | no confirm, `OpRayQueryTerminateKHR` |
+| anything else (`{true, false}`, `{false, true}`, a computed value) | differ | differ | refused: `Unsupported`, "any-hit result `{i1, i1}`: the converter's order of accept and continue is not known" |
+
+A refusal test compiles an any-hit returning `{true, false}` and one returning a computed pair and
+asserts the typed refusal and its message.
+
 ## Two ways to lower
 
 **A. Ray-tracing pipeline (what is asked).** Each visible function becomes one stage of a
