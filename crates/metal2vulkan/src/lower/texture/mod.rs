@@ -10,15 +10,16 @@
 //! heap element. The handles `phi`, `select`, and `freeze` merge, and the loads of one
 //! argument-buffer member, form a group ([`HeapPlan`], `memory::handles::HeapGroups`), declared
 //! once, from all of its uses, as one runtime array of the heap class its shape, texel class, and
-//! member access name, like a slot ([`ImageRef::Heap`]). A group that is only queried has no texel
-//! class and is declared `Float`: its element is the texture its resource ID names, and a query
-//! reads that element whatever its numeric type (a query accesses no texel). An operation indexes
-//! that array with the handle, `NonUniform`, and behaves as the static null arm for the null handle
-//! (element 0, also every missed id): a read or query is 0, a write is dropped, `is_null` is
-//! `handle == 0`. The arrays need descriptor indexing (`runtimeDescriptorArray`,
-//! `descriptorBindingPartiallyBound`, the class's non-uniform indexing and update-after-bind
-//! features), and a storage class formatless access; without them the group is
-//! `Unsupported{ArgumentBufferTextures}` naming what is missing. A depth texture is read through
+//! member access name, like a slot ([`ImageRef::Heap`]); a group loaded through an argument buffer
+//! that states no layout takes the access its operations state (`memory::handles`). A group that is
+//! only queried has no texel class and is declared `Float`: its element is the texture its resource
+//! ID names, and a query reads that element whatever its numeric type (a query accesses no texel).
+//! An operation indexes that array with the handle, `NonUniform`, and behaves as the static null
+//! arm for the null handle (element 0, also every missed id): a read or query is 0, a write is
+//! dropped, `is_null` is `handle == 0`. The arrays need descriptor indexing
+//! (`runtimeDescriptorArray`, `descriptorBindingPartiallyBound`, the class's non-uniform indexing
+//! and update-after-bind features), and a storage class formatless access; without them the group
+//! is `Unsupported{ArgumentBufferTextures}` naming what is missing. A depth texture is read through
 //! the float class of its shape, declared without `Depth`, and one compared anywhere through the
 //! depth-comparison class of its shape, declared `Depth`. A heap texture is sampled through a
 //! separate heap sampler (`lower::sampler`); a sampled cube group is a cube class when it is only
