@@ -10,25 +10,26 @@
 //! heap element. The handles `phi`, `select`, and `freeze` merge, and the loads of one
 //! argument-buffer member, form a group ([`HeapPlan`], `memory::handles::HeapGroups`), declared
 //! once, from all of its uses, as one runtime array of the heap class its shape, texel class, and
-//! member access name, like a slot ([`ImageRef::Heap`]). A group that is only queried has no texel
-//! class and is declared `Float`: its element is the texture its resource ID names, and a query
-//! reads that element whatever its numeric type (a query accesses no texel). An operation indexes
-//! that array with the handle, `NonUniform`, and behaves as the static null arm for the null handle
-//! (element 0, also every missed id): a read or query is 0, a write is dropped, `is_null` is
-//! `handle == 0`. A texture atomic there changes nothing (Vulkan discards an atomic on a null
-//! descriptor); where it is guarded it answers 0, the null element's size being 0, and where the
-//! device's robustness takes it unguarded its answer is the device's, which Vulkan does not state
-//! and Metal leaves undefined for a null texture. The arrays need descriptor indexing
-//! (`runtimeDescriptorArray`, `descriptorBindingPartiallyBound`, the class's non-uniform indexing
-//! and update-after-bind features), and a storage class formatless access (also one a texture
-//! atomic updates, whose reads and writes stay on its formatless class); without them the group is
-//! `Unsupported{ArgumentBufferTextures}` naming what is missing. A depth texture is read through
-//! the float class of its shape, declared without `Depth`, and one compared anywhere through the
-//! depth-comparison class of its shape, declared `Depth`. A heap texture is sampled through a
-//! separate heap sampler (`lower::sampler`); a sampled cube group is a cube class when it is only
-//! sampled. A texture buffer group is a texel-buffer class: a uniform texel buffer array where its
-//! members are read only, a formatless storage texel buffer array where they are written, each of
-//! its numeric type. Heap cube reads, writes, and queries are not implemented yet.
+//! member access name, like a slot ([`ImageRef::Heap`]); a group loaded through an argument buffer
+//! that states no layout takes the access its operations state (`memory::handles`). A group that is
+//! only queried has no texel class and is declared `Float`: its element is the texture its resource
+//! ID names, and a query reads that element whatever its numeric type (a query accesses no texel).
+//! An operation indexes that array with the handle, `NonUniform`, and behaves as the static null
+//! arm for the null handle (element 0, also every missed id): a read or query is 0, a write is
+//! dropped, `is_null` is `handle == 0`. A texture atomic there changes nothing (Vulkan discards an
+//! atomic on a null descriptor); where it is guarded it answers 0, the null element's size being 0,
+//! and where the device's robustness takes it unguarded its answer is the device's, which Vulkan
+//! does not state and Metal leaves undefined for a null texture. The arrays need descriptor
+//! indexing (`runtimeDescriptorArray`, `descriptorBindingPartiallyBound`, the class's non-uniform
+//! indexing and update-after-bind features), and a storage class formatless access (also one a
+//! texture atomic updates, whose reads and writes stay on its formatless class); without them the
+//! group is `Unsupported{ArgumentBufferTextures}` naming what is missing. A depth texture is read
+//! through the float class of its shape, declared without `Depth`, and one compared anywhere
+//! through the depth-comparison class of its shape, declared `Depth`. A heap texture is sampled
+//! through a separate heap sampler (`lower::sampler`); a sampled cube group is a cube class when it
+//! is only sampled. A texture buffer group is a texel-buffer class: a uniform texel buffer array
+//! where its members are read only, a formatless storage texel buffer array where they are written,
+//! each of its numeric type. Heap cube reads, writes, and queries are not implemented yet.
 //!
 //! **Slots** ([`SlotPlan`]). Every texture slot the function uses is declared once, as one
 //! `OpTypeImage` derived from the typed operand positions of the intrinsics that use it (the ABI

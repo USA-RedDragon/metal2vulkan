@@ -33,7 +33,19 @@
 //! `Dynamic` and possibly null is a heap handle ([`Domain::Heap`]); mixing static candidates with
 //! heap handles is `Unsupported{ArgumentBufferTextures, NotImplemented}`. [`HeapGroups`] joins the
 //! heap handles that `phi`, `select`, `freeze`, and casts merge, so the texture family declares one
-//! heap class per group from all of its uses, as it declares one image per slot.
+//! heap class per group from all of its uses, as it declares one image per slot. A texture handle
+//! loaded through an address read from an entry's argument buffer that states no layout (an absent
+//! or empty `air.struct_type_info`: a descriptor heap's address, as seen in modules Apple's Metal
+//! shader converter 3.0.0 wrote) is a heap handle too; no member names its access, so its group
+//! takes the access its texture operations state (a write, an atomic, or a `write` or `read_write`
+//! access is a storage image, anything else a sampled one). That access is read from the
+//! operations alone. Whether the runtime's set-1 arrays hold such a texture in the class that
+//! access names is checked on devices only for a read and a write of a 2D `RGBA8Unorm` texture
+//! (`tests::descriptor_heap` in the runtime); no other shape or format is. A sampler from such a
+//! heap, and a group that mixes such a load with a described member's, are not implemented. A
+//! texture's `metadata` word (the converter writes its minimum-LOD clamp there) is ignored: the
+//! translation reads and writes the texture at its own levels, so a clamp the guest states is not
+//! applied.
 //!
 //! **The out-of-bounds alpha**. A module whose shader-checked heap read observes the alpha takes
 //! flagged handles ([`Lookup::Flagged`]): the handle is the element with the resource ID word's
@@ -64,7 +76,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::air::abi::{AbiHandle, AbiInt, Access as AbiAccess, ParamBinding, ParamRole};
-use crate::air::ir::{AddrSpace, Body, GlobalId, InstId, InstKind, Type, Value};
+use crate::air::intrinsics::{Access as TexAccess, AirIntrinsic, TexOp};
+use crate::air::ir::{AddrSpace, Body, Callee, GlobalId, InstId, InstKind, Type, Value};
 use crate::air::Entry;
 use crate::error::{
     AccessCause, Error, Feature, InternalError, InternalKind, LowerFamily, Unsupported,
@@ -499,16 +512,11 @@ fn is_null_handle(e: &Entry, mp: &MemoryPlan, v: Value) -> bool {
     }
 }
 
-/// The argument-buffer texture member a heap handle load reads: the argument buffer's parameter,
-/// the member's position (`(layout, index)` in `Entry::structs`, so loads of one member, or of
-/// elements of one member array, compare equal), and its heap array access.
+/// The argument-buffer member a heap handle load reads: where it is (`None` for a handle from a
+/// heap no layout names), and what it holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LoadedMember {
-    param: u32,
-    member: (usize, usize),
-    /// The index of the last member the load may read: `member.1` but for a run of adjacent
-    /// members of one access (`member_run`).
-    last: usize,
+    place: Option<MemberPlace>,
     access: MemberHandle,
     /// Some member the load may read is declared `write` (`AbiAccess::Write`): Metal needs
     /// `ShaderWrite` usage of its texture, and the texture need not have `ShaderRead`, where
@@ -516,12 +524,28 @@ struct LoadedMember {
     write_only: bool,
 }
 
-/// What an argument-buffer handle member holds: a texture, by its heap array access, or a
-/// sampler.
+/// Where an argument-buffer member is: the argument buffer's parameter, the member's position
+/// (`(layout, index)` in `Entry::structs`, so loads of one member, or of elements of one member
+/// array, compare equal), and the index of the last member the load may read (`member.1` but for
+/// a run of adjacent members of one access, `member_run`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MemberPlace {
+    param: u32,
+    member: (usize, usize),
+    last: usize,
+}
+
+/// What an argument-buffer handle member holds: a texture, by its heap array access, a sampler, or
+/// a handle no layout names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MemberHandle {
     Texture(ImageAccess),
     Sampler,
+    /// A handle loaded from the texture word of a descriptor in a heap whose address an entry's
+    /// argument buffer with an absent or empty `air.struct_type_info` holds (the form seen in
+    /// modules Apple's Metal shader converter 3.0.0 wrote): the handle's operations state its
+    /// access.
+    NoLayout,
 }
 
 /// The heap array access of a texture handle loaded through buffer pointer `ptr` with alignment
@@ -533,18 +557,21 @@ enum MemberHandle {
 /// when the offsets span a run of adjacent single-handle members of one access that the load's
 /// alignment keeps it at the start of (`member_run`, a `select` of two members' addresses), in the
 /// argument buffer an entry parameter binds or in one nested in it (`within`). A handle loaded from
-/// thread or threadgroup memory (a handle cell) is `Lowering(Access)`; one from a buffer whose
-/// member is not known (a pointer loaded from memory that no nested-argument-buffer member holds,
-/// an address merged by a `phi` or `select`, or offsets spanning other members) is not implemented.
+/// thread or threadgroup memory (a handle cell) is `Lowering(Access)`. One through an address read
+/// from an argument buffer that states no layout (`reads_layoutless_buffer`) has no member access:
+/// `Ok(None)`, its group's access being its operations'. One from a buffer whose member is not
+/// otherwise known (a pointer loaded from memory that no nested-argument-buffer member holds, an
+/// address merged by a `phi` or `select`, or offsets spanning other members) is not implemented.
 pub fn member_access(
     e: &Entry,
     mp: &MemoryPlan,
     body: &Body,
     ptr: Value,
     align: u64,
-) -> Result<ImageAccess, Error> {
+) -> Result<Option<ImageAccess>, Error> {
     match loaded_member(e, mp, body, ptr, align)?.access {
-        MemberHandle::Texture(access) => Ok(access),
+        MemberHandle::Texture(access) => Ok(Some(access)),
+        MemberHandle::NoLayout => Ok(None),
         MemberHandle::Sampler => Err(not_implemented(Feature::ArgumentBufferTextures)),
     }
 }
@@ -597,22 +624,91 @@ fn loaded_member(
     if !matches!(space, Some(AddrSpace::Device | AddrSpace::Constant)) {
         return Err(Unsupported::access(AccessCause::HandleUse).into());
     }
-    let at = located(e, mp, body, ptr, align, 0)?;
-    Ok(LoadedMember {
-        param: at.param,
-        member: at.member,
-        last: at.last,
-        access: handle_of(at.mem).ok_or_else(unknown_member)?,
-        // Any member of the run a load may read: a `select` of a `read_write` member's address and
-        // a `write` member's reads either.
-        write_only: (at.member.1..=at.last).any(|index| {
-            let member = (e.structs.get(at.member.0)).and_then(|s| s.members.get(index));
-            matches!(
-                member.and_then(|m| m.handle()),
-                Some(AbiHandle::Texture(AbiAccess::Write))
-            )
+    match located(e, mp, body, ptr, align, 0) {
+        Ok(at) => Ok(LoadedMember {
+            place: Some(MemberPlace {
+                param: at.param,
+                member: at.member,
+                last: at.last,
+            }),
+            access: handle_of(at.mem).ok_or_else(unknown_member)?,
+            // Any member of the run a load may read: a `select` of a `read_write` member's address
+            // and a `write` member's reads either.
+            write_only: (at.member.1..=at.last).any(|index| {
+                let member = (e.structs.get(at.member.0)).and_then(|s| s.members.get(index));
+                matches!(
+                    member.and_then(|m| m.handle()),
+                    Some(AbiHandle::Texture(AbiAccess::Write))
+                )
+            }),
         }),
-    })
+        Err(_) if reads_layoutless_buffer(e, mp, body, ptr, align) => Ok(LoadedMember {
+            place: None,
+            access: MemberHandle::NoLayout,
+            write_only: false,
+        }),
+        Err(refused) => Err(refused),
+    }
+}
+
+/// The size of one descriptor of the heap a layoutless argument buffer addresses: Metal shader
+/// converter's `IRDescriptorTableEntry`, `{ gpuVA, textureViewID, metadata }`, three 8-byte words.
+const HEAP_DESCRIPTOR_BYTES: i64 = 24;
+
+/// The byte offset of a descriptor's texture word (`textureViewID`).
+const HEAP_TEXTURE_WORD: i64 = 8;
+
+/// Whether a texture handle loaded through `ptr`, `align` bytes aligned, is the texture word of a
+/// descriptor in a heap whose address an entry's argument buffer that states no layout holds (its
+/// `air.struct_type_info` absent or empty). That is: `ptr` is the heap address displaced by
+/// `getelementptr`s and casts alone to byte `8` of a 24-byte descriptor (a constant one, or one at
+/// a single dynamic index whose stride is a whole number of descriptors), the handle load is
+/// 8-byte aligned, and the heap address is itself an 8-byte aligned load of an 8-byte word of the
+/// argument buffer, at a known offset. Anything else is not that: a layout that describes the
+/// buffer, a plain buffer, a `select` or `phi` of addresses, an address read from the heap's own
+/// memory, another word of a descriptor, a misaligned word; its member stays unknown.
+fn reads_layoutless_buffer(
+    e: &Entry,
+    mp: &MemoryPlan,
+    body: &Body,
+    ptr: Value,
+    align: u64,
+) -> bool {
+    let at_texture_word =
+        |offset: i64| offset.rem_euclid(HEAP_DESCRIPTOR_BYTES) == HEAP_TEXTURE_WORD;
+    let Some((from, from_align, offsets)) = nested_address(e, &mp.layouts, body, ptr) else {
+        return false;
+    };
+    let word = match offsets {
+        Offsets::Span { lo, hi } => lo == hi && at_texture_word(lo),
+        Offsets::Strided { base, stride } => {
+            i64::try_from(stride).is_ok_and(|s| s % HEAP_DESCRIPTOR_BYTES == 0)
+                && at_texture_word(base)
+        }
+    };
+    if !word || align < 8 || from_align < 8 {
+        return false;
+    }
+    // A pointer rooted at one parameter alone: an address loaded from memory (the heap's own
+    // included) carries the `Dynamic` root (`super::roots`), so it is refused here.
+    let Some(Repr::BufPtr { roots, .. }) = mp.repr(from) else {
+        return false;
+    };
+    let [Root::Param(param)] = mp.roots(roots) else {
+        return false;
+    };
+    let Some(ParamRole::ArgumentBuffer(arg)) = mp.abi.binding(e, *param).map(|b| &b.role) else {
+        return false;
+    };
+    // The address is read from the argument buffer itself, at an 8-byte word it states exactly,
+    // not from memory it points to.
+    if !matches!(mp.offset(from), Some(OffsetRange::Span { lo, hi }) if lo == hi && lo % 8 == 0) {
+        return false;
+    }
+    match arg.layout {
+        None => true,
+        Some(layout) => (e.structs.get(layout.0 as usize)).is_some_and(|s| s.members.is_empty()),
+    }
 }
 
 /// The refusal of a load whose argument-buffer member is not known.
@@ -714,7 +810,8 @@ fn located<'e>(
 ///   most one dynamic index) and pointer casts. Its member is found in the nested layout as an
 ///   entry parameter's is in its own, and a member of a buffer nested in that one by the same step,
 ///   at most `LAYOUT_NESTING` deep. A pointer the load reaches any other way (a `phi` or `select`
-///   of addresses, a pointer from memory that no such member holds) has no known member.
+///   of addresses, a pointer from memory that no such member holds) has no known member here;
+///   [`loaded_member`] reads one through a layoutless argument buffer as a heap of its own.
 fn within(
     e: &Entry,
     mp: &MemoryPlan,
@@ -899,6 +996,10 @@ pub fn sampler_member(
 ) -> Result<(), Error> {
     match loaded_member(e, mp, body, ptr, align)?.access {
         MemberHandle::Sampler => Ok(()),
+        // A sampler from a heap no layout names is not built: a sampler's ID is word 0 of its
+        // descriptor (`gpuVA`, as the converter's `IRDescriptorTableSetSampler` writes it), which
+        // the texture word this load reads is not.
+        MemberHandle::NoLayout => Err(not_implemented(Feature::ArgumentBufferTextures)),
         MemberHandle::Texture(_) => Err(not_implemented(Feature::ArgumentBufferTextures)),
     }
 }
@@ -1036,6 +1137,8 @@ struct Working {
     seed: Vec<Option<ImageAccess>>,
     /// Whether each handle's load reads a member declared `write` alone.
     seed_write_only: Vec<bool>,
+    /// The handles whose load reads an argument buffer that states no layout.
+    no_layout: BTreeSet<u32>,
     /// The pairs of handles a merge or a load of one member joins.
     links: Vec<(u32, u32)>,
     /// The first load of each member, which every later load of it joins.
@@ -1085,28 +1188,23 @@ impl Working {
             match (member_load(e, mp, body, inst), &inst.kind) {
                 (Some((ptr, align)), _) => {
                     let member = loaded_member(e, mp, body, ptr, align)?;
-                    let MemberHandle::Texture(access) = member.access else {
-                        return Err(not_implemented(Feature::ArgumentBufferTextures));
-                    };
-                    if let Some(s) = self.seed.get_mut(me as usize) {
-                        *s = Some(access);
-                    }
-                    if let Some(w) = self.seed_write_only.get_mut(me as usize) {
-                        *w |= member.write_only;
-                    }
-                    // Joined with every member it may read (one, or a run of them).
-                    for index in member.member.1..=member.last {
-                        m.tick(1)?;
-                        let key = (member.param, (member.member.0, index));
-                        match self.first_load.get(&key) {
-                            Some(&o) => {
-                                push_working(&mut self.links, (me, o), &mut self.charged, m)?
+                    match (member.access, member.place) {
+                        (MemberHandle::Texture(access), Some(place)) => {
+                            if let Some(s) = self.seed.get_mut(me as usize) {
+                                *s = Some(access);
                             }
-                            None => {
-                                self.charge(map_entry_bytes::<(u32, (usize, usize)), u32>(), m)?;
-                                self.first_load.insert(key, me);
+                            if let Some(w) = self.seed_write_only.get_mut(me as usize) {
+                                *w |= member.write_only;
                             }
+                            self.join_member_loads(me, place, m)?;
                         }
+                        // A handle from a heap no layout names joins no member: its group takes
+                        // the access its operations state.
+                        (MemberHandle::NoLayout, _) => {
+                            self.charge(map_entry_bytes::<u32, ()>(), m)?;
+                            self.no_layout.insert(me);
+                        }
+                        _ => return Err(not_implemented(Feature::ArgumentBufferTextures)),
                     }
                 }
                 (None, InstKind::Phi { incoming, .. }) => {
@@ -1145,6 +1243,7 @@ impl Working {
         // Number the groups densely in the order of their first handle, and join their accesses.
         let mut access: Vec<Option<ImageAccess>> = Vec::new();
         let mut write_only: Vec<bool> = Vec::new();
+        let mut no_layout_groups = BTreeSet::new();
         let mut group = BTreeMap::new();
         let mut retained = 0usize;
         let mut at = self.index.iter().next().map(|(k, v)| (*k, *v));
@@ -1175,6 +1274,9 @@ impl Working {
             let slot = access
                 .get_mut(g as usize)
                 .ok_or_else(|| invariant("a heap group out of range"))?;
+            if self.no_layout.contains(&me) {
+                no_layout_groups.insert(g);
+            }
             match (*slot, self.seed.get(me as usize).copied().flatten()) {
                 (Some(a), Some(b)) if a != b => {
                     return Err(not_implemented(Feature::ArgumentBufferTextures))
@@ -1190,16 +1292,83 @@ impl Working {
                 .next()
                 .map(|(k, v)| (*k, *v));
         }
-        // A group with no load merges only null handles, which the domain calls static.
+        // A group with a load no layout names takes the access its texture operations state: a
+        // write, an atomic or a `write`/`read_write` access is a storage image, anything else a
+        // sampled one. Such a group that also loads a member of a layout is refused: the member's
+        // declared access and the operations' could differ, and nothing says which is right.
+        let mut stated = vec![None; access.len()];
+        if !no_layout_groups.is_empty() {
+            for &g in &no_layout_groups {
+                if access.get(g as usize).copied().flatten().is_some() {
+                    return Err(not_implemented(Feature::ArgumentBufferTextures));
+                }
+            }
+            for (_, inst) in body.insts.iter() {
+                m.tick(1)?;
+                let InstKind::Call(call) = &inst.kind else {
+                    continue;
+                };
+                let Callee::Air {
+                    op: AirIntrinsic::Texture(t),
+                    ..
+                } = &call.callee
+                else {
+                    continue;
+                };
+                let storage =
+                    matches!(
+                        t.op,
+                        TexOp::Write | TexOp::Atomic(_) | TexOp::WriteImageblockSlice
+                    ) || matches!(t.access, Some(TexAccess::Write | TexAccess::ReadWrite));
+                for arg in call.args.iter() {
+                    let Value::Inst(d) = arg else { continue };
+                    let Some(slot) = group.get(d).and_then(|&g| stated.get_mut(g as usize)) else {
+                        continue;
+                    };
+                    match (*slot, storage) {
+                        (_, true) => *slot = Some(ImageAccess::Storage),
+                        (None, false) => *slot = Some(ImageAccess::Sampled),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // A group with no load of its own merges only null handles, which the domain calls static.
         let access = access
             .into_iter()
-            .map(|a| a.ok_or_else(|| invariant("a heap handle group without a load")))
+            .zip(stated)
+            .map(|(a, s)| {
+                a.or(s)
+                    .ok_or_else(|| invariant("a heap handle group without a load"))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(HeapGroups {
             group,
             access,
             write_only,
         })
+    }
+
+    /// Join heap handle `me`, a load of the member at `place`, with every earlier load of each
+    /// member it may read (one, or a run of them).
+    fn join_member_loads(
+        &mut self,
+        me: u32,
+        place: MemberPlace,
+        m: &mut Meter,
+    ) -> Result<(), Error> {
+        for index in place.member.1..=place.last {
+            m.tick(1)?;
+            let key = (place.param, (place.member.0, index));
+            match self.first_load.get(&key) {
+                Some(&o) => push_working(&mut self.links, (me, o), &mut self.charged, m)?,
+                None => {
+                    self.charge(map_entry_bytes::<(u32, (usize, usize)), u32>(), m)?;
+                    self.first_load.insert(key, me);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Join heap handle `me` with operand `v` of its merge: another heap handle, or a null handle

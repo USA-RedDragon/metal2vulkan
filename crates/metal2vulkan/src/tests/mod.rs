@@ -39,6 +39,7 @@ mod engine_compute_limits;
 mod engine_constant_views;
 mod engine_convert_rounding;
 mod engine_converter_flat_varying;
+mod engine_converter_heap;
 mod engine_converter_module_flags;
 mod engine_copy;
 mod engine_coverage_loop;
