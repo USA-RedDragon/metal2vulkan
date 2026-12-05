@@ -220,6 +220,204 @@ fn a_render_pipeline_writes_a_module_per_stage_from_its_vertex_descriptor() {
     assert_eq!(module.get(..4), Some(&0x0723_0203u32.to_le_bytes()[..]));
 }
 
+/// A vertex library writing `user(a)` and `user(b)`, and a fragment library reading `user(b)`
+/// alone: one stage to each library.
+const SPLIT_VERTEX: &str = r#"define <{ <4 x float>, float, <2 x float> }> @split_vertex(<2 x float> %position) {
+  %p = shufflevector <2 x float> %position, <2 x float> <float 0.0, float 1.0>, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
+  %a = extractelement <2 x float> %position, i64 0
+  %o0 = insertvalue <{ <4 x float>, float, <2 x float> }> undef, <4 x float> %p, 0
+  %o1 = insertvalue <{ <4 x float>, float, <2 x float> }> %o0, float %a, 1
+  %o2 = insertvalue <{ <4 x float>, float, <2 x float> }> %o1, <2 x float> %position, 2
+  ret <{ <4 x float>, float, <2 x float> }> %o2
+}
+!air.vertex = !{!0}
+!0 = !{ptr @split_vertex, !1, !5}
+!1 = !{!2, !3, !4}
+!2 = !{!"air.position", !"air.arg_type_name", !"float4", !"air.arg_name", !"position"}
+!3 = !{!"air.vertex_output", !"user(a)", !"air.arg_type_name", !"float", !"air.arg_name", !"a"}
+!4 = !{!"air.vertex_output", !"user(b)", !"air.arg_type_name", !"float2", !"air.arg_name", !"b"}
+!5 = !{!6}
+!6 = !{i32 0, !"air.vertex_input", !"air.location_index", i32 0, i32 1, !"air.arg_type_name", !"float2", !"air.arg_name", !"position"}
+"#;
+
+const SPLIT_FRAGMENT: &str = r#"define <4 x float> @split_fragment(<2 x float> %b) {
+  %c = shufflevector <2 x float> %b, <2 x float> <float 0.5, float 1.0>, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
+  ret <4 x float> %c
+}
+!air.fragment = !{!0}
+!0 = !{ptr @split_fragment, !1, !3}
+!1 = !{!2}
+!2 = !{!"air.render_target", i32 0, i32 0, !"air.arg_type_name", !"float4", !"air.arg_name", !"color"}
+!3 = !{!4}
+!4 = !{i32 0, !"air.fragment_input", !"user(b)", !"air.center", !"air.perspective", !"air.arg_type_name", !"float2", !"air.arg_name", !"b"}
+"#;
+
+/// The `Location` of each `Input` variable of `module` (SPIR-V words, little-endian bytes).
+fn input_locations(module: &[u8]) -> Vec<u32> {
+    let words: Vec<u32> = module
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|w| u32::from_le_bytes(*w))
+        .collect();
+    let (mut inputs, mut locations) = (Vec::new(), Vec::new());
+    let mut at = 5;
+    while at < words.len() {
+        let count = (words[at] >> 16) as usize;
+        assert!(count > 0, "a zero-length instruction");
+        let ops = &words[at + 1..at + count];
+        match words[at] & 0xffff {
+            // OpVariable of storage class Input.
+            59 if ops.get(2) == Some(&1) => inputs.push(ops[1]),
+            // OpDecorate .. Location.
+            71 if ops.get(1) == Some(&30) => locations.push((ops[0], ops[2])),
+            _ => {}
+        }
+        at += count;
+    }
+    locations
+        .into_iter()
+        .filter(|(id, _)| inputs.contains(id))
+        .map(|(_, l)| l)
+        .collect()
+}
+
+/// On `moltenvk-m3`, a vertex function and a fragment function from two single-stage libraries link
+/// as one render pipeline: the fragment input `user(b)` takes the vertex output's location (1,
+/// after `user(a)`), not the 0 its own library alone would give it. The fragment library alone is
+/// no input; with a kernel the option is a usage error, and a vertex function named from it is a
+/// stage mismatch, each exit 2.
+#[test]
+fn a_fragment_library_links_its_fragment_function_into_the_pipeline() {
+    let Some(llvm_as) = llvm_as() else {
+        eprintln!("SKIPPED: llvm-as not on PATH and METAL2VULKAN_LLVM_AS unset");
+        return;
+    };
+    let scratch = Scratch::new();
+    let vertex = scratch.join("vertex.ll");
+    let fragment = scratch.join("fragment.ll");
+    std::fs::write(&vertex, SPLIT_VERTEX).unwrap();
+    std::fs::write(&fragment, SPLIT_FRAGMENT).unwrap();
+    let mut descriptor = VertexDescriptor::new();
+    descriptor
+        .layouts
+        .insert(0, VertexBufferLayoutDescriptor::new(Some(8)));
+    descriptor.attributes.insert(
+        0,
+        VertexAttributeDescriptor::new(VertexFormat::Float2, 0, 0),
+    );
+    let descriptor_path = scratch.join("vd.json");
+    std::fs::write(&descriptor_path, serde_json::to_vec(&descriptor).unwrap()).unwrap();
+    let output = scratch.join("pipeline.spv");
+    let profile = profile("moltenvk-m3");
+    let args = [
+        vertex.as_os_str(),
+        output.as_os_str(),
+        os("--profile"),
+        profile.as_os_str(),
+        os("--vertex-descriptor"),
+        descriptor_path.as_os_str(),
+        os("--color-format"),
+        os("0:RGBA8Unorm"),
+        os("--fragment-library"),
+        fragment.as_os_str(),
+    ];
+    let env = [("METAL2VULKAN_LLVM_AS", llvm_as.as_path())];
+    let result = cli(&scratch, &args, &env);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert!(text(&result.stdout).contains("pipeline.frag.spv"));
+    let module = std::fs::read(scratch.join("pipeline.frag.spv")).unwrap();
+    assert_eq!(input_locations(&module), [1]);
+    assert!(scratch.join("pipeline.vert.spv").exists());
+    // The fragment library's function named, as --fragment names one.
+    let mut named = args.to_vec();
+    named.extend([os("--fragment"), os("split_fragment")]);
+    let result = cli(&scratch, &named, &env);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    // The fragment library alone is no input.
+    let result = cli(
+        &scratch,
+        &[
+            fragment.as_os_str(),
+            output.as_os_str(),
+            os("--profile"),
+            profile.as_os_str(),
+        ],
+        &env,
+    );
+    assert_eq!(result.status.code(), Some(2), "{}", text(&result.stdout));
+    assert!(text(&result.stderr).contains("--fragment-library"));
+    // A kernel takes no fragment library.
+    let kernel = fixture("ob3_texture_array.air");
+    let mut with_kernel = args.to_vec();
+    with_kernel[0] = kernel.as_os_str();
+    with_kernel.truncate(4);
+    with_kernel.extend([os("--fragment-library"), fragment.as_os_str()]);
+    let result = cli(&scratch, &with_kernel, &env);
+    assert_eq!(result.status.code(), Some(2), "{}", text(&result.stdout));
+    assert!(text(&result.stderr).contains("--fragment-library"));
+    // The function named in it must be a fragment function.
+    let mut mismatch = args.to_vec();
+    mismatch[9] = vertex.as_os_str();
+    mismatch.extend([os("--fragment"), os("split_vertex")]);
+    let result = cli(&scratch, &mismatch, &env);
+    assert_eq!(result.status.code(), Some(2), "{}", text(&result.stdout));
+    assert!(
+        text(&result.stderr).contains("Vertex function"),
+        "{}",
+        text(&result.stderr)
+    );
+}
+
+/// On `moltenvk-m3`, a fragment library reading `user(c)`, which the vertex function does not
+/// write, is refused as `UnmatchedVarying`: exit 2 and no module written.
+#[test]
+fn a_fragment_input_no_vertex_output_writes_is_refused() {
+    let Some(llvm_as) = llvm_as() else {
+        eprintln!("SKIPPED: llvm-as not on PATH and METAL2VULKAN_LLVM_AS unset");
+        return;
+    };
+    let scratch = Scratch::new();
+    let vertex = scratch.join("vertex.ll");
+    let fragment = scratch.join("fragment.ll");
+    std::fs::write(&vertex, SPLIT_VERTEX).unwrap();
+    std::fs::write(&fragment, SPLIT_FRAGMENT.replace("user(b)", "user(c)")).unwrap();
+    let mut descriptor = VertexDescriptor::new();
+    descriptor
+        .layouts
+        .insert(0, VertexBufferLayoutDescriptor::new(Some(8)));
+    descriptor.attributes.insert(
+        0,
+        VertexAttributeDescriptor::new(VertexFormat::Float2, 0, 0),
+    );
+    let descriptor_path = scratch.join("vd.json");
+    std::fs::write(&descriptor_path, serde_json::to_vec(&descriptor).unwrap()).unwrap();
+    let output = scratch.join("pipeline.spv");
+    let profile = profile("moltenvk-m3");
+    let args = [
+        vertex.as_os_str(),
+        output.as_os_str(),
+        os("--profile"),
+        profile.as_os_str(),
+        os("--vertex-descriptor"),
+        descriptor_path.as_os_str(),
+        os("--color-format"),
+        os("0:RGBA8Unorm"),
+        os("--fragment-library"),
+        fragment.as_os_str(),
+    ];
+    let env = [("METAL2VULKAN_LLVM_AS", llvm_as.as_path())];
+    let result = cli(&scratch, &args, &env);
+    assert_eq!(result.status.code(), Some(2), "{}", text(&result.stdout));
+    assert!(
+        text(&result.stderr).contains("UnmatchedVarying"),
+        "{}",
+        text(&result.stderr)
+    );
+    assert!(!scratch.join("pipeline.frag.spv").exists());
+    assert!(!scratch.join("pipeline.vert.spv").exists());
+}
+
 #[test]
 fn a_refusal_is_a_fallback_with_a_repro_bundle_and_no_output() {
     let scratch = Scratch::new();

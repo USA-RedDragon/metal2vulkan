@@ -57,6 +57,9 @@ options:
                            place of --profile (a runtime's compile device)
   --function NAME          the kernel or vertex function (default: the library's only one)
   --fragment NAME          the fragment function of a render pipeline
+  --fragment-library FILE  the library (.metallib, .air or .ll) the fragment function comes from,
+                           where it is not the input's (a library of one stage); --fragment names
+                           it there (default: its only fragment function)
   --constant ID:TYPE:VALUE function-constant value (repeatable): ID is an index or a name, TYPE a
                            Metal data type (uint, float4, bool, half2, ...), VALUE comma-separated
                            components (decimal, true/false, or 0x raw bits)
@@ -86,6 +89,15 @@ const DESCRIPTOR_FILES: [(&str, &str); 3] = [
     ("--vertex-descriptor", "vertex-descriptor.json"),
     ("--tessellation", "tessellation.json"),
 ];
+
+/// The name of `--fragment-library` `path`'s copy in a repro bundle: `fragment-library` with the
+/// path's extension, which decides whether the replay assembles it.
+fn fragment_library_copy(path: &str) -> String {
+    match Path::new(path).extension().and_then(|e| e.to_str()) {
+        Some(ext) => format!("fragment-library.{ext}"),
+        None => "fragment-library".to_string(),
+    }
+}
 
 /// The device the command compiles for, as its file reads: a Khronos profiles document
 /// (`--profile`), or a device description (`--device`).
@@ -120,6 +132,7 @@ struct Args {
     device: Option<String>,
     function: Option<String>,
     fragment: Option<String>,
+    fragment_library: Option<String>,
     constants: Vec<(String, FunctionConstantValue)>,
     stage_input: Option<String>,
     vertex_descriptor: Option<String>,
@@ -260,7 +273,11 @@ fn run(
     };
     let library =
         Library::parse(bitcode).map_err(|e| Failure::detailed("input not read", e.to_string()))?;
-    let compiled = compile(args, &device, &library)?;
+    let fragment_library = match &args.fragment_library {
+        Some(path) => Some(read_library(path)?),
+        None => None,
+    };
+    let compiled = compile(args, &device, &library, fragment_library.as_ref())?;
 
     let stages = compiled.stages();
     let paths: Vec<String> = stages
@@ -315,11 +332,30 @@ fn run(
     Ok(line)
 }
 
-/// The pipeline `args` select from `library`, compiled on `device`.
-fn compile(args: &Args, device: &Device, library: &Library) -> Result<Compiled, Failure> {
+/// The library at `path`: a `.ll` one assembled first.
+fn read_library(path: &str) -> Result<Library, Failure> {
+    let source = fs::read(path)
+        .map_err(|e| Failure::detailed("fragment library not read", format!("{path}: {e}")))?;
+    let bitcode = match path.ends_with(".ll") {
+        true => assemble(&source)?,
+        false => source,
+    };
+    Library::parse(&bitcode)
+        .map_err(|e| Failure::detailed("fragment library not read", e.to_string()))
+}
+
+/// The pipeline `args` select from `library`, compiled on `device`; the fragment function from
+/// `fragment_library` where one is given.
+fn compile(
+    args: &Args,
+    device: &Device,
+    library: &Library,
+    fragment_library: Option<&Library>,
+) -> Result<Compiled, Failure> {
     let function = select(library, args.function.as_deref())?;
     let stage = function.info().stage;
     let render_options = args.fragment.is_some()
+        || fragment_library.is_some()
         || args.vertex_descriptor.is_some()
         || args.tessellation.is_some()
         || args.depth_format.is_some()
@@ -335,9 +371,9 @@ fn compile(args: &Args, device: &Device, library: &Library) -> Result<Compiled, 
         FunctionStage::Kernel => {
             if render_options {
                 return Err(Failure::new(
-                    "a kernel takes no render pipeline option (--fragment, --vertex-descriptor, \
-                     --depth-format, --stencil-format, --raster-samples, \
-                     --vertex-amplification-count)",
+                    "a kernel takes no render pipeline option (--fragment, --fragment-library, \
+                     --vertex-descriptor, --tessellation, --depth-format, --stencil-format, \
+                     --raster-samples, --vertex-amplification-count)",
                 ));
             }
             let kernel = with_constants(function, &constants);
@@ -376,10 +412,20 @@ fn compile(args: &Args, device: &Device, library: &Library) -> Result<Compiled, 
             }
             let vertex = with_constants(function, &constants);
             let mut descriptor = RenderPipelineDescriptor::new(StageSource::Function(vertex));
-            if let Some(name) = &args.fragment {
-                let fragment = library
-                    .function(name)
-                    .map_err(|e| Failure::detailed("no such fragment function", e.to_string()))?;
+            let named = match (&args.fragment, fragment_library) {
+                (Some(name), from) => Some(
+                    from.unwrap_or(library)
+                        .function(name)
+                        .map_err(|e| Failure::detailed("no such fragment function", e.to_string()))
+                        .map(|f| (name.clone(), f))?,
+                ),
+                (None, Some(from)) => {
+                    let f = only_fragment(from)?;
+                    Some((f.info().name.to_string(), f))
+                }
+                (None, None) => None,
+            };
+            if let Some((name, fragment)) = named {
                 if fragment.info().stage != FunctionStage::Fragment {
                     return Err(Failure::new(format!(
                         "--fragment {name} is a {:?} function",
@@ -424,12 +470,31 @@ fn compile(args: &Args, device: &Device, library: &Library) -> Result<Compiled, 
         }
         FunctionStage::Fragment => Err(Failure::new(format!(
             "{} is a fragment function, which compiles in a render pipeline: name its vertex \
-             function with --function and this one with --fragment",
+             function with --function and this one with --fragment (with --fragment-library \
+             where the two are in different libraries)",
             function.info().name
         ))),
         other => Err(Failure::new(format!(
             "{} is a {other:?} function; the tool compiles kernels and render pipelines",
             function.info().name
+        ))),
+    }
+}
+
+/// The only fragment function of `library`, a fragment library.
+fn only_fragment(library: &Library) -> Result<Function, Failure> {
+    let fragments: Vec<u32> = (0u32..)
+        .zip(library.functions())
+        .filter(|(_, f)| f.stage == FunctionStage::Fragment)
+        .map(|(index, _)| index)
+        .collect();
+    match fragments[..] {
+        [index] => library
+            .function_at(index)
+            .map_err(|e| Failure::detailed("fragment library not read", e.to_string())),
+        _ => Err(Failure::new(format!(
+            "the fragment library has {} fragment functions; name one with --fragment",
+            fragments.len()
         ))),
     }
 }
@@ -450,6 +515,16 @@ fn select(library: &Library, name: Option<&str>) -> Result<Function, Failure> {
         [index] => library
             .function_at(index)
             .map_err(|e| Failure::detailed("input not read", e.to_string())),
+        [] if library
+            .functions()
+            .any(|f| f.stage == FunctionStage::Fragment) =>
+        {
+            Err(Failure::new(
+                "the library holds fragment functions alone, which compile in a render pipeline: \
+                 give the vertex function's library as the input and this one with \
+                 --fragment-library",
+            ))
+        }
         _ => {
             let listed: Vec<String> = library
                 .functions()
@@ -756,6 +831,7 @@ fn parse_args(args: &[String]) -> Args {
             "--profile-name" => parsed.profile_name = Some(value()),
             "--function" => parsed.function = Some(value()),
             "--fragment" => parsed.fragment = Some(value()),
+            "--fragment-library" => parsed.fragment_library = Some(value()),
             "--constant" => {
                 let constant = value();
                 parsed
@@ -819,7 +895,10 @@ fn parse_args(args: &[String]) -> Args {
         }
         if replayed {
             let copy = DESCRIPTOR_FILES.iter().find(|(flag, _)| flag == arg);
-            let value = copy.map_or_else(|| args[i + 1].clone(), |(_, name)| name.to_string());
+            let value = match arg.as_str() {
+                "--fragment-library" => fragment_library_copy(&args[i + 1]),
+                _ => copy.map_or_else(|| args[i + 1].clone(), |(_, name)| name.to_string()),
+            };
             parsed.replay.extend([arg.clone(), value]);
         }
         i += 2;
@@ -1031,6 +1110,11 @@ impl Bundle<'_> {
             // reads the missing copy and fails the same way.
             if let Some(bytes) = path.as_deref().and_then(|path| fs::read(path).ok()) {
                 bundle = bundle.file(name, bytes);
+            }
+        }
+        if let Some(path) = &self.args.fragment_library {
+            if let Ok(bytes) = fs::read(path) {
+                bundle = bundle.file(fragment_library_copy(path), bytes);
             }
         }
         let mut text = format!(

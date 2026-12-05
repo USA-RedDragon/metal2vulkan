@@ -96,6 +96,11 @@ metal2vulkan kernel.ll kernel.spv --profile device.json --emit-meta kernel.json
   "factor_step_function": "Constant", "output_winding_order": "CounterClockwise",
   "control_point_index_type": "UInt32", "factor_scale_enabled": false}`); without it the pipeline
   has no tessellation state of its own, which is Metal's default state.
+- `--fragment-library FILE` takes the fragment function from another library (`.metallib`, `.air`
+  or `.ll`), where each library holds one stage: the vertex function of the input and that
+  fragment function link as one render pipeline, the fragment inputs matched to the vertex outputs
+  by their keys. `--fragment` names the function there; without it, the library's only fragment
+  function. `--constant` applies to the functions of both libraries.
 - A vertex function that returns no value, with no `--fragment`, compiles with rasterization
   disabled, the one pipeline Metal makes of it.
 - A compile that needs a pipeline input fails naming it and the option that supplies it:
