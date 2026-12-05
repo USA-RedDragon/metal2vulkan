@@ -41,6 +41,7 @@ mod depth_planes;
 mod depth_stencil_copy;
 #[cfg(any(m2v_gpu, m2v_cpu_icd))]
 mod depth_stencil_route;
+mod descriptor_heap;
 mod device;
 mod dispatch_tiles;
 mod dma_bufs;
